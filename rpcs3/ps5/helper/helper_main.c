@@ -36,6 +36,7 @@
 #include "tile_data.h"
 #include "write_service.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -51,6 +52,30 @@
 
 /* The launch block (helper.h): in the file as built, found and filled in by the title. */
 __attribute__((used, aligned(16))) volatile helper_launch g_launch = {HELPER_LAUNCH_MARKER, HELPER_VERSION, 0, 0, 0, "", ""};
+
+/* The title's folder: /data/homebrew/PPSA99303 as installed normally; if it is not
+ * there under that exact name (an install whose folder is e.g. PPSA99303-1.0.zip-app),
+ * any /data/homebrew/PPSA99303* folder that carries eboot.bin. The game tiles copy
+ * the title's eboot.bin and sce_sys from here. */
+static char g_title_dir[600] = HELPER_TITLE_DIR;
+
+static void find_title_dir(void) {
+    struct stat st;
+    if (stat(HELPER_TITLE_DIR "/eboot.bin", &st) == 0) return;
+    DIR *d = opendir("/data/homebrew");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (strncmp(e->d_name, HELPER_TITLE_ID, strlen(HELPER_TITLE_ID)) != 0) continue;
+        char p[600];
+        snprintf(p, sizeof(p), "/data/homebrew/%s/eboot.bin", e->d_name);
+        if (stat(p, &st) == 0) {
+            snprintf(g_title_dir, sizeof(g_title_dir), "/data/homebrew/%s", e->d_name);
+            break;
+        }
+    }
+    closedir(d);
+}
 
 static void quiet_stdio(void) {
     const int fd = open("/dev/null", O_RDWR);
@@ -234,7 +259,7 @@ static void *tile_thread(void *arg) {
     dt_config cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.homebrew = "/data/homebrew";
-    cfg.title_dir = HELPER_TITLE_DIR;
+    cfg.title_dir = g_title_dir;
     cfg.root = g_paths.root;
     cfg.request_file = g_paths.request_file;
     cfg.work = work;
@@ -313,6 +338,7 @@ int main(void) {
     signal(SIGSYS, SIG_IGN); /* (a system call the console lacks fails with ENOSYS instead of ending the helper: the write service's *at calls) */
 #endif
     quiet_stdio();
+    find_title_dir();
 
     helper_launch launch;
     memcpy(&launch, (const void *)&g_launch, sizeof(launch));
@@ -321,7 +347,7 @@ int main(void) {
     const int from_title = launch.magic == HELPER_LAUNCH_MAGIC && launch.size == sizeof(launch) && launch.root[0] == '/';
     /* Version 11: not sent by the title: the root the pointer names (a drive's), else the usual one. */
     char pointed[600], why[900];
-    const int pointer = helper_root_from_pointer(HELPER_TITLE_DIR, "/mnt", pointed, sizeof(pointed), why, sizeof(why));
+    const int pointer = helper_root_from_pointer(g_title_dir, "/mnt", pointed, sizeof(pointed), why, sizeof(why));
     helper_paths_init(&g_paths, from_title ? launch.root : pointed);
     g_helper_root_missing = from_title ? (launch.flags & HELPER_FLAG_ROOT_MISSING) != 0 : pointer == HP_MISSING;
     mkdir(g_paths.root, 0777);
@@ -362,7 +388,7 @@ int main(void) {
         const time_t now = time(NULL);
         if (now - last_pointer >= 5) {
             last_pointer = now;
-            const int rc = helper_root_from_pointer(HELPER_TITLE_DIR, "/mnt", pointed, sizeof(pointed), why, sizeof(why));
+            const int rc = helper_root_from_pointer(g_title_dir, "/mnt", pointed, sizeof(pointed), why, sizeof(why));
             const int busy = g_disc.st.state == DS_COPYING || g_disc.st.state == DS_DECRYPTING;
             if ((rc == HP_DRIVE || rc == HP_CONSOLE) && strcmp(pointed, g_paths.root) != 0 && !busy) {
                 hlog("PS5SX3's data is at %s now (%s), not at %s: leaving (PS5SX3 starts a helper there)", pointed, why, g_paths.root);
