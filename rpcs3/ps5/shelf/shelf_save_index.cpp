@@ -108,7 +108,17 @@ namespace shelf
 			e.blob_sha256 = cols[6];
 			e.blob_path = cols[7];
 			e.size_bytes = 0;
-			try { e.size_bytes = std::stoull(cols[8]); } catch (...) { /* keep 0 */ }
+			e.size_bytes = 0;
+			{
+				bool digits = !cols[8].empty();
+				uint64_t v = 0;
+				for (const char ch : cols[8])
+				{
+					if (ch < '0' || ch > '9') { digits = false; break; }
+					v = v * 10 + static_cast<uint64_t>(ch - '0');
+				}
+				if (digits) e.size_bytes = v;
+			}
 			e.decrypt = parse_decrypt_state(cols[9]);
 			e.verified = cols[10] == "1";
 			e.verified_note = cols[11];

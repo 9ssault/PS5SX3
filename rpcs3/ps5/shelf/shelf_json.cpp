@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -176,8 +177,10 @@ namespace shelf
 					const size_t start = pos;
 					if (peek() == '-') pos++;
 					while (pos < s.size() && (std::isdigit(static_cast<unsigned char>(s[pos])) || s[pos] == '.' || s[pos] == 'e' || s[pos] == 'E' || s[pos] == '+' || s[pos] == '-')) pos++;
-					try { out.number = std::stod(s.substr(start, pos - start)); }
-					catch (...) { return fail("bad number"); }
+					const std::string num = s.substr(start, pos - start);
+					char* endp = nullptr;
+					out.number = std::strtod(num.c_str(), &endp);
+					if (!endp || *endp != '\0') return fail("bad number");
 					out.type = json_value::kind::number;
 					return true;
 				}

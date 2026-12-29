@@ -15,6 +15,7 @@
 #include "ps5/shelf/shelf_folders.h"
 #include "ps5/shelf/shelf_library.h"
 #include "ps5/shelf/shelf_patches.h"
+#include "ps5/shelf/shelf_saves.h"
 #include "ps5/shelf/shelf_scan.h"
 #include "ps5/shelf/shelf_versions.h"
 #include "ps5_launcher_switches.h"
@@ -349,6 +350,14 @@ namespace ps5::launcher
 	// PS5SX3 TB21: the patch files read for the page are read again (after System Update > Download patches and settings). The launcher's thread.
 	void forget_read_patches();
 	bool switch_game_patch(const shelf::game_entry& game, int index, bool on, std::string& error);
+
+	// ---- a game's saves (ps5_launcher_saves.cpp; the shelf's Saves page) ----
+	//
+	// The saves on this console for the game (savedata/<title_id>* folders, read through shelf_saves) followed by the catalog's saves for
+	// its title id (the index cached under the rpcs3 root: saves/index-cache/index.txt, else saves/catalog/index.txt). The installer
+	// installs one catalog row (sha256-verified blob, PARAM.SFO checked, the old save backed up first), logging the outcome.
+	std::vector<shelf::save_entry> game_saves_page(const shelf::game_entry& game);
+	bool install_game_save(const shelf::game_entry& game, const shelf::save_entry& row, std::string& error);
 
 	// ---- game updates (ps5_launcher_updates.cpp) ----
 	//

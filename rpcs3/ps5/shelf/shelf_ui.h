@@ -20,6 +20,7 @@
 #include "shelf_paint.h"
 #include "shelf_patches.h"
 #include "shelf_render.h"
+#include "shelf_saves.h"
 #include "shelf_rpcn.h"
 #include "shelf_state.h"
 #include "shelf_trophies.h"
@@ -309,6 +310,17 @@ namespace shelf
 			m_patch_switcher = std::move(switcher);
 		}
 
+		// A game's Saves page (Triangle's column; shelf_saves.h / shelf_save_index.h): the saves the console has for the game
+		// (local, from savedata/) and the catalog's installable ones for its title id. The provider returns both, local first;
+		// the installer installs one catalog row (verified, backed up, verified again) and says why when it could not.
+		using saves_provider = std::function<std::vector<save_entry>(const game_entry&)>;
+		using saves_installer = std::function<bool(const game_entry&, const save_entry&, std::string& error)>;
+		void set_saves_provider(saves_provider provider, saves_installer installer)
+		{
+			m_saves_provider = std::move(provider);
+			m_saves_installer = std::move(installer);
+		}
+
 		// A game's Delete Game page (Triangle's column, PS5SX3 TB9; shelf_uninstall.h): opening it asks the program what deleting the game takes
 		// (ui_action::uninstall_plan; the page says it is working it out until set_uninstall_plan), and shows it: what goes, with the paths and
 		// sizes, the save data as a box to tick (not ticked), what stays. Cross on "Delete Game" asks once more ("This cannot be undone"), then the
@@ -412,7 +424,7 @@ namespace shelf
 		}
 
 	private:
-		enum class mode { browse, options, libraries, rpcn, trophies, folders, picker, patches, uninstall, launching, padmap, friends };
+		enum class mode { browse, options, libraries, rpcn, trophies, folders, picker, patches, saves, uninstall, launching, padmap, friends };
 		enum class tab { library, recent, favorites, settings, count };
 		enum class focus { rail, tabs };
 
@@ -681,6 +693,14 @@ namespace shelf
 		void toggle_patch();
 		void reset_patches();
 		void draw_patches(painter& p, float open);
+
+		// A game's Saves page (shelf_saves.h): local saves and catalog saves for the game's title id.
+		// Cross installs the focused catalog save (the caller verifies and backs up); Square rescans; Circle goes back.
+		void open_saves();
+		void close_saves();
+		void load_saves();
+		void install_selected_save();
+		void draw_saves(painter& p, float open);
 		// PS5SX3 TB21: the Button Mapping page (shelf_padmap.h): every game's (Settings > System Settings) or a game's (its Triangle column).
 		void open_padmap(bool for_game);
 		void close_padmap();
@@ -983,6 +1003,17 @@ namespace shelf
 		std::string m_patch_error;                  // why the last change was not written, or empty
 		spring m_patch_scroll;                      // the list's scroll, in rows
 		spring m_patch_sheet;                       // the page's slide (0 hidden, 1 shown)
+		// A game's Saves page.
+		saves_provider m_saves_provider;
+		saves_installer m_saves_installer;
+		std::vector<save_entry> m_saves;            // the page's rows (local saves first, then catalog rows)
+		std::string m_saves_game;                   // the page's game (its key)
+		int m_save_row = 0;
+		int m_save_wait = 0;
+		std::string m_save_error;                   // why the last change was not done, or empty
+		std::string m_save_note;                    // what the last install did ("Installed …"), or empty
+		spring m_save_scroll;
+		spring m_save_sheet;
 		// PS5SX3 TB21: the Button Mapping page
 		bool m_pm_for_game = false;                 // a game's page (else every game's)
 		std::string m_pm_game;                      // that game (its key)

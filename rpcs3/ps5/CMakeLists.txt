@@ -223,6 +223,7 @@ set(_ps5_title_sources
     launcher/ps5_launcher_library.cpp
     launcher/ps5_launcher_framegen.cpp
     launcher/ps5_launcher_patches.cpp
+    launcher/ps5_launcher_saves.cpp
     launcher/ps5_launcher_packages.cpp
     launcher/ps5_launcher_defaults.cpp
     launcher/ps5_launcher_trophies.cpp

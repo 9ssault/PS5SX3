@@ -8,6 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include "shelf_ui.h"
+#include "shelf_save_index.h"
 #include "third_party/qrcodegen/qrcodegen.h" // (2026-11-22) the RPCN card's QR code
 #include "shelf_ps3_art.h" // (2026-11-22) LaunchBox images of games you don't have
 #include "ps5/platform/ps5_credits.h"
@@ -471,6 +472,10 @@ namespace shelf
 		constexpr float k_patch_top = 290.0f;
 		constexpr float k_patch_row_h = 82.0f;
 		constexpr int k_patch_rows = 8;
+		// A game's Saves page: the same top as Patches, a slightly taller row for the badge/size line.
+		constexpr float k_save_top = 290.0f;
+		constexpr float k_save_row_h = 86.0f;
+		constexpr int k_save_rows = 8;
 		// PS5SX3 TB21: the Button Mapping page's list (up to 18 rows: smaller ones)
 		constexpr float k_pm_row_h = 56.0f;
 		constexpr int k_pm_rows = 11;
@@ -590,6 +595,8 @@ namespace shelf
 		m_patch_scroll = spring(0.0f, 16.0f, 1.0f);
 		m_opt_scroll = spring(0.0f, 16.0f, 1.0f);
 		m_patch_sheet = spring(0.0f, 15.0f, 0.95f);
+		m_save_sheet = spring(0.0f, 15.0f, 0.95f);
+		m_save_scroll = spring(0.0f, 16.0f, 1.0f);
 		m_pm_sheet = spring(0.0f, 15.0f, 0.95f);
 		m_pm_scroll = spring(0.0f, 16.0f, 1.0f);
 		m_rpcn_page = spring(0.0f, 15.0f, 0.95f);
@@ -2962,6 +2969,46 @@ namespace shelf
 
 			scroll_list(m_patch_scroll, m_patch_row, count, k_patch_rows);
 		}
+		else if (m_mode == mode::saves)
+		{
+			// A game's Saves page: Up and Down move (they repeat), L2 and R2 jump; Cross installs the focused catalog save (backed up
+			// and verified by the installer); Square rescans; Circle goes back.
+			if (m_save_wait > 0 && --m_save_wait == 0)
+			{
+				load_saves();
+			}
+
+			const int count = static_cast<int>(m_saves.size());
+			const int move = (n_down - n_up) + (pressed(button::r2) ? k_save_rows - 1 : 0) - (pressed(button::l2) ? k_save_rows - 1 : 0);
+
+			if (move && count > 0 && m_save_wait == 0)
+			{
+				const int next = std::clamp(m_save_row + move, 0, count - 1);
+
+				if (next != m_save_row)
+				{
+					m_save_row = next;
+					m_sounds.push_back(sound::tick);
+				}
+			}
+
+			if (pressed(button::circle) || pressed(button::options))
+			{
+				close_saves();
+			}
+			else if (m_save_wait == 0 && pressed(button::cross))
+			{
+				install_selected_save();
+			}
+			else if (m_save_wait == 0 && pressed(button::square))
+			{
+				load_saves();
+				show_toast(localize("Saves rescanned"), 2.0f);
+				m_sounds.push_back(sound::select);
+			}
+
+			scroll_list(m_save_scroll, m_save_row, count, k_save_rows);
+		}
 		else if (m_mode == mode::padmap)
 		{
 			// TB21: the Button Mapping page: Up and Down move (they repeat), L2 and R2 jump; Left, Right and Cross change the focused row (Cross
@@ -3189,7 +3236,7 @@ namespace shelf
 			dim = 0.4f;
 		}
 		else if (m_mode == mode::options || m_mode == mode::libraries || m_mode == mode::rpcn || m_mode == mode::trophies || m_mode == mode::folders ||
-			m_mode == mode::picker || m_mode == mode::patches || m_mode == mode::uninstall || m_mode == mode::padmap || m_mode == mode::friends)
+			m_mode == mode::picker || m_mode == mode::patches || m_mode == mode::saves || m_mode == mode::uninstall || m_mode == mode::padmap || m_mode == mode::friends)
 		{
 			// The XMB's second-level pages: the background dimmed as the design's veil (55 %).
 			blur = 1.0f;
@@ -3626,6 +3673,31 @@ namespace shelf
 			p.text_mid(face::regular, p.fit(face::regular, localize("RPCS3's patches for this game and version · your choice is kept in config/patch_config.yml"), 18.0f,
 				std::max(200.0f, p.width() - k_margin - x)), p.width() - k_margin, y + 0.5f, 18.0f, k_text_lo, align::right);
 			p.pop_alpha();
+			return;
+		}
+
+		if (m_mode == mode::saves)
+		{
+			// A game's Saves page: Back, Cross install (catalog rows), Square rescan, and at the right what the list holds.
+			hint(p, x, y, icon::circle, localize("Back"), a);
+
+			if (!m_saves.empty() && m_save_wait == 0 && m_save_row >= 0 && m_save_row < static_cast<int>(m_saves.size()) &&
+				m_saves[static_cast<size_t>(m_save_row)].source == save_source::catalog &&
+				entry_installable(m_saves[static_cast<size_t>(m_save_row)]))
+			{
+				hint(p, x, y, icon::cross, localize("Install save"), a);
+			}
+
+			if (m_save_wait == 0)
+			{
+				hint(p, x, y, icon::square, localize("Rescan"), a);
+			}
+
+			if (static_cast<int>(m_saves.size()) > k_save_rows)
+			{
+				hint_pair(p, x, y, "L2", "R2", localize("Jump"), a);
+			}
+
 			return;
 		}
 
@@ -6159,6 +6231,7 @@ namespace shelf
 
 			add(side_row::kind::action, localize("Firmware libraries"), "libraries");
 			add(side_row::kind::action, localize("Patches"), "patches"); // TB8: the game's patches, set before it starts
+			add(side_row::kind::action, localize("Saves"), "saves"); // local and catalog saves for this game
 
 			if (padmap::title_id_ok(g.title_id))
 			{
@@ -6504,6 +6577,12 @@ namespace shelf
 			m_side_open = false;
 			m_side.target = 0.0f;
 			open_patches();
+		}
+		else if (r.id == "saves")
+		{
+			m_side_open = false;
+			m_side.target = 0.0f;
+			open_saves();
 		}
 		else if (r.id == "pad_map_game")
 		{
@@ -12329,6 +12408,201 @@ namespace shelf
 		p.pop_alpha();
 	}
 
+	// ---- a game's Saves page: the saves on this console for the game (from savedata/), then the catalog's installable saves for its title id
+	// (shelf_saves.h / shelf_save_index.h). Cross installs the focused catalog row through the launcher's installer, which verifies the blob,
+	// backs up any existing save and re-verifies the install; Square rescans; Circle goes back.
+
+	void ui::open_saves()
+	{
+		const game_entry* g = current();
+
+		if (!g)
+		{
+			return;
+		}
+
+		m_mode = mode::saves;
+		m_saves_game = g->key;
+		m_saves.clear();
+		m_save_row = 0;
+		m_save_error.clear();
+		m_save_note.clear();
+		m_save_scroll.set(0.0f);
+		m_save_wait = 2; // ("Reading…" is drawn before the provider is asked)
+		m_save_sheet.target = 1.0f;
+		m_sounds.push_back(sound::open);
+	}
+
+	void ui::close_saves()
+	{
+		m_mode = mode::browse;
+		m_save_wait = 0;
+		m_save_sheet.target = 0.0f;
+		m_sounds.push_back(sound::back);
+	}
+
+	void ui::load_saves()
+	{
+		const game_entry* g = current();
+		m_saves = g && m_saves_provider && g->key == m_saves_game ? m_saves_provider(*g) : std::vector<save_entry>{};
+		m_save_row = std::clamp(m_save_row, 0, std::max(0, static_cast<int>(m_saves.size()) - 1));
+	}
+
+	void ui::install_selected_save()
+	{
+		const game_entry* g = current();
+
+		if (!g || m_save_row < 0 || m_save_row >= static_cast<int>(m_saves.size()))
+		{
+			return;
+		}
+
+		const save_entry& r = m_saves[static_cast<size_t>(m_save_row)];
+
+		if (r.source != save_source::catalog)
+		{
+			m_save_error = localize("This save is already on the console");
+			m_sounds.push_back(sound::back);
+			return;
+		}
+
+		if (!entry_installable(r))
+		{
+			m_save_error = r.error.empty() ? localize("This save cannot be installed yet") : r.error;
+			m_sounds.push_back(sound::back);
+			return;
+		}
+
+		std::string error;
+
+		if (m_saves_installer && m_saves_installer(*g, r, error))
+		{
+			m_save_error.clear();
+			m_save_note = (r.title.empty() ? r.title_id : r.title) + " " + localize("installed: the previous save (if any) was backed up");
+			load_saves();
+			show_toast(localize("Save installed"), 2.5f);
+			m_sounds.push_back(sound::select);
+			return;
+		}
+
+		m_save_error = error.empty() ? localize("The save could not be installed") : error;
+		m_sounds.push_back(sound::back);
+	}
+
+	void ui::draw_saves(painter& p, float open)
+	{
+		const game_entry* g = current();
+
+		if (!g || g->key != m_saves_game)
+		{
+			return;
+		}
+
+		const float dx = (1.0f - ease_out_cubic(saturate(open))) * 40.0f;
+		const float x0 = k_page_x + dx;
+		p.push_alpha(smoothstep(0.0f, 1.0f, saturate(open * 1.4f)));
+
+		std::string sub = g->title;
+
+		if (!g->title_id.empty())
+		{
+			sub += "  ·  " + g->title_id;
+		}
+
+		draw_page_header(p, selected_game(), xi_patches, localize("Saves"), sub, dx);
+
+		if (!m_save_error.empty())
+		{
+			p.text_mid(face::regular, p.fit(face::regular, localize("Not changed") + formats(language()).colon + m_save_error, 20.0f, 1180.0f), x0, 250.0f, 20.0f, k_amber);
+		}
+		else if (!m_save_note.empty())
+		{
+			p.text_mid(face::regular, p.fit(face::regular, m_save_note, 20.0f, 1180.0f), x0, 250.0f, 20.0f, color(0.86f, 0.96f, 0.88f, 0.95f));
+		}
+		else
+		{
+			p.text_mid(face::regular, p.fit(face::regular, localize("Saves on this console and in the catalog for this game: installs are verified and backed up."), 20.0f, 1180.0f),
+				x0, 250.0f, 20.0f, color(1, 1, 1, 0.80f));
+		}
+
+		if (m_save_wait > 0)
+		{
+			p.text_mid(face::semibold, localize("Reading saves…"), x0 + 28.0f, k_save_top + 41.0f, 25.0f, k_text_hi);
+			p.pop_alpha();
+			return;
+		}
+
+		if (m_saves.empty())
+		{
+			p.text_mid(face::semibold, localize("No save for this game on the console or in the catalog"), x0 + 28.0f, k_save_top + 30.0f, 25.0f, k_text_hi);
+			p.pop_alpha();
+			return;
+		}
+
+		const int count = static_cast<int>(m_saves.size());
+		const rect list{x0, k_save_top, 1180.0f, k_save_row_h * static_cast<float>(k_save_rows)};
+		const float scroll = m_save_scroll.x;
+		const color ink(0.957f, 0.965f, 0.98f, 1.0f);
+		const std::string colon = formats(language()).colon;
+		p.push_clip({0.0f, list.y - 2.0f, m_width, list.h + 4.0f});
+
+		for (int i = std::max(0, static_cast<int>(std::floor(scroll)) - 1); i < count && static_cast<float>(i) <= scroll + static_cast<float>(k_save_rows) + 1.0f; i++)
+		{
+			const save_entry& r = m_saves[static_cast<size_t>(i)];
+			const rect row{list.x, list.y + (static_cast<float>(i) - scroll) * k_save_row_h, list.w, k_save_row_h};
+			const bool focused = i == m_save_row && m_mode == mode::saves;
+
+			if (focused)
+			{
+				draw_page_focus(p, row);
+			}
+
+			const bool catalog = r.source == save_source::catalog;
+			const bool ready = !catalog || entry_installable(r);
+
+			// Badge at the left: the source/state the row comes in.
+			std::string badge = !catalog ? localize("On console") : !ready ? localize("Needs decrypt") : r.verified ? localize("Verified") : localize("Catalog");
+			const color badge_col = !ready ? k_amber : catalog && r.verified ? color(0.37f, 0.91f, 0.54f, 1.0f) : catalog ? ink.with_alpha(0.85f) : color(0.62f, 0.80f, 0.96f, 0.95f);
+			const float bw = 148.0f;
+			const rect pill{row.x + 20.0f, row.cy() - 18.0f, bw, 36.0f};
+			p.fill(pill, 18.0f, badge_col.with_alpha(0.16f));
+			p.outline(pill, 18.0f, 1.5f, badge_col.with_alpha(0.80f));
+			p.text_mid(face::semibold, badge, pill.cx(), pill.cy(), 18.0f, badge_col, align::center);
+
+			std::string note;
+			const std::string title = !r.title.empty() ? r.title : (r.title_id.empty() ? r.folder_name : r.title_id);
+			if (!r.author.empty()) note += (note.empty() ? "" : "  ·  ") + std::string(localize("by ")) + r.author;
+			if (r.source == save_source::local)
+				note += (note.empty() ? "" : "  ·  ") + folder_size_string(r.size_bytes);
+			else if (r.game_version.size())
+				note += (note.empty() ? "" : "  ·  ") + std::string("v") + r.game_version;
+			if (!r.description.empty()) note += (note.empty() ? "" : "  ·  ") + r.description;
+			if (!ready && !r.error.empty()) note += (note.empty() ? "" : "  ·  ") + r.error;
+
+			const float tx = pill.right() + 22.0f;
+			const float tw = row.right() - 28.0f - tx;
+			p.text_mid(focused ? face::display_bold : face::semibold, p.fit(face::semibold, title, 25.0f, tw), tx, note.empty() ? row.cy() : row.cy() - 13.0f, 25.0f, k_text_hi);
+
+			if (!note.empty())
+			{
+				p.text_mid(face::regular, p.fit(face::regular, note, 18.0f, tw), tx, row.cy() + 18.0f, 18.0f, ready ? color(1, 1, 1, 0.80f) : k_amber);
+			}
+		}
+
+		p.pop_clip();
+
+		if (count > k_save_rows)
+		{
+			const rect track{list.right() + 18.0f, list.y + 4.0f, 4.0f, list.h - 8.0f};
+			const float thumb_h = std::max(24.0f, track.h * static_cast<float>(k_save_rows) / static_cast<float>(count));
+			const float thumb_y = track.y + (track.h - thumb_h) * saturate(scroll / std::max(1.0f, static_cast<float>(count - k_save_rows)));
+			p.fill(track, 2.0f, color(1, 1, 1, 0.10f));
+			p.fill({track.x, thumb_y, track.w, thumb_h}, 2.0f, color(1, 1, 1, 0.45f));
+		}
+
+		p.pop_alpha();
+	}
+
 	// ---- the Button Mapping page (PS5SX3 TB21, AI-assisted; the owner: "can we also add button mapping in the xmb? that works for all games or
 	// per game?"; shelf_padmap.h says what a map is and how a game gets it). Every game's page (Settings > Button Mapping): a
 	// row for each PS3 button (the DualSense button that presses it) and one for the sticks. A game's page (its Triangle column) has a first row
@@ -14701,6 +14975,11 @@ namespace shelf
 		if (m_patch_sheet.x > 0.003f)
 		{
 			draw_patches(p, m_patch_sheet.x);
+		}
+
+		if (m_save_sheet.x > 0.003f)
+		{
+			draw_saves(p, m_save_sheet.x);
 		}
 
 		if (m_pm_sheet.x > 0.003f)

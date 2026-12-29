@@ -3597,6 +3597,9 @@ namespace ps5::launcher
 			// TB8: a game's Patches page (Triangle's column): its patches as it will boot, a change written to patch_config.yml at once.
 			ui.set_patch_provider([&app](const shelf::game_entry& game) { return game_patches_page(game, app.state.find(game.key)); },
 				[](const shelf::game_entry& game, int index, bool on, std::string& error) { return switch_game_patch(game, index, on, error); });
+			// A game's Saves page (Triangle's column): the console's saves for the game and the catalog's installable ones.
+			ui.set_saves_provider([](const shelf::game_entry& game) { return game_saves_page(game); },
+				[](const shelf::game_entry& game, const shelf::save_entry& row, std::string& error) { return install_game_save(game, row, error); });
 
 			mark_own_configs(app.games);
 			mark_versions(app.games); // (PS5SX3 TB15.3)
