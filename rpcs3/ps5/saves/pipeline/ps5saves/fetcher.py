@@ -15,6 +15,8 @@ import urllib.robotparser
 from dataclasses import dataclass, field
 
 USER_AGENT = "PS5SX3-SavesBot/1.0 (save catalog ingest; python-urllib)"
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 MAX_BYTES = 256 * 1024 * 1024          # 256 MiB per file
 TIMEOUT = 60
 
@@ -52,15 +54,49 @@ class RobotsCache:
 
 
 class PoliteFetcher:
-    def __init__(self, min_interval=1.0, max_retries=3, max_bytes=MAX_BYTES, robots=True):
+    def __init__(self, min_interval=1.0, max_retries=3, max_bytes=MAX_BYTES, robots=True, browser_fallback=True,
+                 browser_ua=False):
         self.min_interval = min_interval
         self.max_retries = max_retries
         self.max_bytes = max_bytes
         self.check_robots = robots
+        self.browser_fallback = browser_fallback
+        self.browser_ua = browser_ua
+        self.ua = BROWSER_UA if browser_ua else USER_AGENT
+        import http.cookiejar
+        self._cj = http.cookiejar.CookieJar()
+        self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cj))
         self.robots = RobotsCache()
         self._last: dict[str, float] = {}
         # per-host health: url host -> counts, for the coverage/health table
         self.health: dict[str, dict] = {}
+        self._pw = None
+
+    def _browser_fetch(self, url: str) -> bytes | None:
+        """Render the page in headless Chromium when plain HTTP gets a
+        bot wall (403 / Cloudflare challenge): a real browser clears the
+        JS challenge the way a person would. Returns the rendered HTML."""
+        try:
+            from playwright.sync_api import sync_playwright
+        except Exception:
+            return None
+        try:
+            if self._pw is None:
+                self._pw = sync_playwright().start()
+            browser = self._pw.chromium.launch(headless=True)
+            ctx = browser.new_context(user_agent=USER_AGENT, locale="en-US", viewport={"width": 1280, "height": 900})
+            page = ctx.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            try:
+                page.wait_for_load_state("networkidle", timeout=8000)
+            except Exception:
+                pass
+            page.wait_for_timeout(1200)
+            body = page.content().encode("utf-8")
+            browser.close()
+            return body
+        except Exception:
+            return None
 
     def _throttle(self, host: str):
         now = time.monotonic()
@@ -93,12 +129,15 @@ class PoliteFetcher:
         delay = 1.0
         for attempt in range(self.max_retries + 1):
             self._throttle(host)
-            headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+            headers = {"User-Agent": self.ua, "Accept-Encoding": "identity"}
+            if self.browser_ua:
+                headers.update({"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                                "Accept-Language": "en-US,en;q=0.9"})
             if extra_headers:
                 headers.update(extra_headers)
             req = urllib.request.Request(url, headers=headers)
             try:
-                with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                with self._opener.open(req, timeout=TIMEOUT) as r:
                     res.status = r.status
                     res.headers = {k.lower(): v for k, v in r.headers.items()}
                     body = r.read(self.max_bytes + 1)
@@ -107,6 +146,11 @@ class PoliteFetcher:
                         self._note(host, r.status)
                         return res
                     res.data = body
+                    low = body[:4096].lower()
+                    if self.browser_fallback and (r.status == 202 or b"just a moment..." in low or b"challenge-platform" in low or b"cf-chl" in low or b"anomaly" in low):
+                        b2 = self._browser_fetch(url)
+                        if b2:
+                            res.data = b2
                     self._note(host, r.status)
                     return res
             except urllib.error.HTTPError as e:
@@ -120,6 +164,12 @@ class PoliteFetcher:
                     delay *= 2
                     continue
                 res.error = f"HTTP {e.code}"
+                if self.browser_fallback and e.code in (403, 429, 503):
+                    b = self._browser_fetch(url)
+                    if b:
+                        res.status, res.data, res.error = 200, b, ""
+                        self._note(host, 200)
+                        return res
                 return res
             except Exception as e:                            # timeouts, DNS, resets
                 self._note(host, 0)

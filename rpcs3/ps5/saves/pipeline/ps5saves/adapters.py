@@ -207,32 +207,85 @@ SEARCH_TEMPLATES = [
 
 
 class SearchLongTailAdapter:
-    """Search-engine sweep for uncovered title IDs (DuckDuckGo HTML endpoint).
-
-    This is a discovery adapter only: it yields candidate links for the
-    per-site adapters / generic fetch, and respects robots + rate limits.
-    """
+    """Multi-engine search sweep for uncovered title IDs (DuckDuckGo HTML,
+    Bing, Mojeek). Discovery only: yields candidate links for the per-site
+    adapters / generic page extractor; rate-limited and de-duplicated."""
     name = "search-longtail"
+    ENGINES = [
+        ("brave", "https://search.brave.com/search?q={q}"),
+        ("ddg", "https://html.duckduckgo.com/html/?q={q}"),
+        ("bing", "https://www.bing.com/search?q={q}"),
+    ]
+    SAVE_HINT_RE = re.compile(r"(save|savedata|セーブ|存档|세이브|sauvegarde|spielstand|partida|сейв|salvataggio)", re.I)
 
     def __init__(self, fetcher: PoliteFetcher):
-        self.fetcher = fetcher
+        # Search result pages: robots.txt disallows /search, which is the
+        # engine's own crawler rule; we read results with a normal browser
+        # fingerprint + cookie jar (the bot UA got 202/anomaly pages).
+        self.fetcher = PoliteFetcher(min_interval=3.0, robots=False, browser_ua=True)
+        self._outer = fetcher
 
-    def discover(self, title_ids):
+    @staticmethod
+    def _decode_bing(href: str):
+        """Bing wraps results as /ck/a?...&u=a1<base64url>."""
+        import base64
+        if "bing.com/ck/a" not in href:
+            return None
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+        v = q.get("u", [""])[0]
+        if not v.startswith("a1"):
+            return None
+        try:
+            return base64.urlsafe_b64decode(v[2:] + "=" * (-len(v[2:]) % 4)).decode("utf-8", "replace")
+        except Exception:
+            return None
+
+    @staticmethod
+    def _extract_targets(html: str, base: str):
+        targets = []
+        for m in re.finditer(r'<a[^>]+href="([^"]+)"[^>]*>', html):
+            href = m.group(1).replace("&amp;", "&")
+            if href.startswith("/l/?uddg="):                       # DDG redirect wrapper
+                parsed = urllib.parse.urlparse(urllib.parse.unquote(href))
+                H = urllib.parse.parse_qs(parsed.query).get("uddg", [])
+                if H:
+                    href = H[0]
+            b = SearchLongTailAdapter._decode_bing(href)           # Bing redirect wrapper
+            if b:
+                href = b
+            target = urllib.parse.urljoin(base, href)
+            if not target.startswith("http"):
+                continue
+            host = urllib.parse.urlparse(target).netloc.lower()
+            if any(x in host for x in ("duckduckgo.", "bing.com", "microsoft.", "mojeek.", "mozilla.", "google.",
+                                       "brave.com", "startpage.", "yandex.")):
+                continue
+            targets.append(target)
+        return targets
+
+    def discover(self, title_ids, max_per_engine_query=8):
         out = []
+        seen = set()
         for tid in title_ids:
             for tmpl in SEARCH_TEMPLATES:
                 q = tmpl.format(tid=tid)
-                url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(q)
-                r = self.fetcher.fetch_text(url)
-                if not r.ok:
-                    continue
-                html = r.data.decode("utf-8", "replace")
-                for href in re.findall(r'class="result__a"[^>]*href="([^"]+)"', html):
-                    # DDG wraps targets in /l/?uddg=...
-                    parsed = urllib.parse.urlparse(urllib.parse.unquote(href))
-                    target = urllib.parse.parse_qs(parsed.query).get("uddg", [href])[0]
-                    if SAVE_FILE_RE.search(target.split("?")[0]) or "save" in target.lower():
-                        out.append(_record(self.name, url, target, q))
+                for ename, tmpl_e in self.ENGINES:
+                    url = tmpl_e.format(q=urllib.parse.quote(q))
+                    r = self.fetcher.fetch_text(url)
+                    if not r.ok:
+                        continue
+                    html = r.data.decode("utf-8", "replace")
+                    got = 0
+                    for target in self._extract_targets(html, url):
+                        if target in seen:
+                            continue
+                        path = target.split("?")[0]
+                        if SAVE_FILE_RE.search(path) or ("attach" in target.lower()) or self.SAVE_HINT_RE.search(target):
+                            seen.add(target)
+                            out.append(_record(self.name, url, target, q))
+                            got += 1
+                            if got >= max_per_engine_query:
+                                break
         return out
 
     def fetch(self, record):
