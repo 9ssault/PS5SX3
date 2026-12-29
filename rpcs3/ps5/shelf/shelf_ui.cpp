@@ -3162,6 +3162,8 @@ namespace shelf
 		m_folders_scroll.update(dt);
 		m_patch_sheet.update(dt);
 		m_patch_scroll.update(dt);
+		m_save_sheet.update(dt);
+		m_save_scroll.update(dt);
 		m_pm_scroll.update(dt);
 		m_pm_sheet.update(dt);
 		m_opt_scroll.update(dt);
