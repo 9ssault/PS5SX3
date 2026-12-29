@@ -178,16 +178,31 @@ class PfdFile:
     # -- cipher ---------------------------------------------------------------
     @staticmethod
     def _crypt(data: bytes, key: bytes, encrypting: bool) -> bytes:
-        out = bytearray(data)
-        for i in range(len(data) // 16):
-            ctr = _aes_ecb(key, struct.pack(">QQ", i, 0), True)
-            block = bytes(out[i * 16:(i + 1) * 16])
-            if encrypting:
-                block = _aes_ecb(key, bytes(a ^ b for a, b in zip(block, ctr)), True)
-            else:
-                block = bytes(a ^ b for a, b in zip(_aes_ecb(key, block, False), ctr))
-            out[i * 16:(i + 1) * 16] = block
-        return bytes(out)
+        # Block i uses counter BE64(i)||0 (big-endian 64-bit block index in
+        # the top half). OpenSSL's CTR puts the counter in the low half, so
+        # build the counter blocks and run one ECB pass for the keystream.
+        # numpy makes the XOR O(n) in C; a block loop in Python took minutes
+        # on large saves.
+        n = len(data) // 16
+        if n == 0:
+            return data
+        import numpy as np
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        ctr = np.empty((n, 2), dtype=">u8")
+        ctr[:, 0] = np.arange(n, dtype=">u8")
+        ctr[:, 1] = 0
+        enc = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+        ks = np.frombuffer(enc.update(ctr.tobytes()) + enc.finalize(), dtype=np.uint8)
+        body = np.frombuffer(data[:n * 16], dtype=np.uint8).copy()
+        if encrypting:
+            xor = body ^ ks
+            e2 = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+            out = np.frombuffer(e2.update(xor.tobytes()) + e2.finalize(), dtype=np.uint8).copy()
+        else:
+            d = Cipher(algorithms.AES(key), modes.ECB()).decryptor()
+            blocks = np.frombuffer(d.update(data[:n * 16]) + d.finalize(), dtype=np.uint8).copy()
+            out = blocks ^ ks
+        return out.tobytes() + data[n * 16:]
 
     def decrypt_aligned(self, entry: PfdEntry, disk: bytes, sfid: bytes | None) -> bytes:
         """Full aligned plaintext (padding bytes past file_size kept —
