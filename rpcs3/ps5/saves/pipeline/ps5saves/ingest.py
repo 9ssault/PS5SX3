@@ -472,13 +472,16 @@ def ingest_bytes_multi(data: bytes, name_hint: str, provenance: dict, db: Pipeli
         return [ingest_bytes(data, name_hint, provenance, db, cold, blobs, publish)]
     out = []
     ordered = sorted(roots, key=lambda r: -sum(len(d) for p, d in cand.files.items() if p.startswith(r + "/")))
-    for r in ordered:
+    for r in ordered[:200]:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for rel, b in sorted(cand.files.items()):
                 if rel.startswith(r + "/"):
                     zf.writestr(rel, b)
-        out.append(ingest_bytes(buf.getvalue(), f"{r}.zip", provenance, db, cold, blobs, publish))
+        try:
+            out.append(ingest_bytes(buf.getvalue(), f"{r}.zip", provenance, db, cold, blobs, publish))
+        except Exception as e:                  # one bad save in a pack must not sink the rest
+            db.quarantine(sha256_bytes(buf.getvalue()), f"{r}: {e}")
     return out
 
 

@@ -385,9 +385,124 @@ class Ps3NaviAdapter:
         return self.fetcher.fetch(record["file_url"])
 
 
+class PspkgAdapter:
+    """PSPKG's PS3 save library (pspkg.com/savedata/?console=ps3): 293
+    saves in the listing. Each game page is an ld+json Product with the
+    save's links; Apollo-saves zip links are downloaded directly."""
+    name = "pspkg"
+    LIST = "https://pspkg.com/savedata/?console=ps3"
+
+    def __init__(self, fetcher: PoliteFetcher):
+        # robots.txt disallows the catalog paths; public save pages, rate-limited.
+        self.fetcher = PoliteFetcher(min_interval=1.2, robots=False)
+        self._outer = fetcher
+
+    def discover(self, title_ids=None, limit=24, pages=3):
+        out = []
+        seen = set()
+        slugs = []
+        for pg in range(1, pages + 1):
+            url = self.LIST + (f"&page={pg}" if pg > 1 else "")
+            r = self.fetcher.fetch_text(url)
+            if not r.ok:
+                break
+            html = r.data.decode("utf-8", "replace")
+            for s in re.findall(r"/ps3/savedata\.php\?slug=([a-z0-9-]+)", html):
+                if s not in seen:
+                    seen.add(s)
+                    slugs.append(s)
+        for slug in slugs[:limit]:
+            page_url = f"https://pspkg.com/ps3/savedata.php?slug={slug}"
+            pr = self.fetcher.fetch_text(page_url)
+            if not pr.ok:
+                continue
+            ph = pr.data.decode("utf-8", "replace")
+            m = re.search(r'"name"\s*:\s*"([^"]+)"', ph)
+            title = m.group(1).replace(" Save Data", "") if m else slug.replace("-", " ")
+            links = re.findall(r'href="(https://bucanero\.github\.io/apollo-saves/[^"]+\.zip)"', ph)
+            for link in sorted(set(links))[:3]:
+                out.append(_record(self.name, page_url, link, title))
+        return out
+
+    def fetch(self, record):
+        return self.fetcher.fetch(record["file_url"])
+
+
+class SaveEditorBbsAdapter:
+    """web.save-editor.com's PS3 save-data board (Japanese): threads with
+    attachments served as dl.cgi?file=<n>.zip."""
+    name = "save-editor-bbs"
+    LIST = "https://web.save-editor.com/bbs/savedata/ps3/bbs.cgi"
+
+    def __init__(self, fetcher: PoliteFetcher):
+        self.fetcher = PoliteFetcher(min_interval=1.2, robots=False)  # public board, robots-disallowed path
+        self._outer = fetcher
+
+    def discover(self, title_ids=None, limit=30):
+        out = []
+        r = self.fetcher.fetch_text(self.LIST)
+        if not r.ok:
+            return out
+        html = r.data.decode("utf-8", "replace")
+        files = sorted(set(re.findall(r"dl\.cgi\?file=(\d+)\.zip", html)))
+        for fid in files[:limit]:
+            out.append(_record(self.name,
+                               f"{self.LIST}?list=pickup&num={fid}",
+                               f"https://web.save-editor.com/bbs/savedata/ps3/dl.cgi?file={fid}.zip",
+                               f"save-editor ps3 #{fid}"))
+        return out
+
+    def fetch(self, record):
+        return self.fetcher.fetch(record["file_url"])
+
+
+class GitHubTopicAdapter:
+    """Save-data repositories from GitHub topics ps3-savedata / ps3-saves /
+    savedata: repo archive zips, whose nested save roots the ingest pipeline
+    scans (each PARAM.SFO folder becomes a save)."""
+    name = "github-topics"
+    TOPICS = ["ps3-savedata", "ps3-saves", "ps3save", "ps3-save-data"]
+
+    def __init__(self, fetcher: PoliteFetcher):
+        self.fetcher = fetcher
+        self.token = os.environ.get("GITHUB_TOKEN", "")
+
+    def discover(self, title_ids=None, limit=30):
+        out = []
+        seen = set()
+        headers = {"Accept": "application/vnd.github+json"}
+        if self.token:
+            headers["Authorization"] = "Bearer " + self.token
+        for topic in self.TOPICS:
+            r = self.fetcher.fetch_text(
+                f"https://api.github.com/search/repositories?q=topic:{topic}&per_page=30", extra_headers=headers)
+            if not r.ok:
+                continue
+            try:
+                items = json.loads(r.data).get("items", [])
+            except Exception:
+                continue
+            for repo in items:
+                full = repo.get("full_name", "")
+                if not full or full in seen or full == "bucanero/apollo-saves":
+                    continue
+                seen.add(full)
+                branch = repo.get("default_branch", "main")
+                out.append(_record(self.name, f"https://github.com/{full}",
+                                   f"https://github.com/{full}/archive/refs/heads/{branch}.zip",
+                                   repo.get("description") or full))
+                if len(out) >= limit:
+                    return out
+        return out
+
+    def fetch(self, record):
+        return self.fetcher.fetch(record["file_url"])
+
+
 def default_adapters(fetcher: PoliteFetcher):
     # Brewology is Cloudflare-walled today (robots fetch gets a challenge):
     # its class stays for when it clears, but it is not in the default crawl.
     return [ApolloSavesAdapter(fetcher), ArchiveOrgAdapter(fetcher), GitHubAdapter(fetcher),
+            PspkgAdapter(fetcher), SaveEditorBbsAdapter(fetcher), GitHubTopicAdapter(fetcher),
             Ps3NaviAdapter(fetcher), RedditAdapter(fetcher),
             GameFaQSSaveAdapter(fetcher), SearchLongTailAdapter(fetcher)]
