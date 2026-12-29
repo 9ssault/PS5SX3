@@ -57,7 +57,9 @@ def make_demo_save(folder: Path, title_id: str, savedata_id: str, title: str, go
     s.set_string("TITLE_ID", title_id)
     s.set_string("SAVEDATA_ID", savedata_id)
     s.set_string("TITLE", title)
-    s.set_string("SUBTITLE", "Demo completed save (synthetic fixture)")
+    s.set_string("CATEGORY", "SD")
+    s.set_string("SAVEDATA_DIRECTORY", folder.name)
+    s.set_string("SUB_TITLE", "Demo completed save (synthetic fixture)")
     s.set_string("DETAIL", "Seeded by ps5saves seed-demo; not a real game save.")
     s.set_string("APP_VERSION", "01.00")
     s.set_int("ATTRIBUTE", 0)
@@ -256,6 +258,28 @@ def cmd_find_checksums(args):
     return 0
 
 
+def cmd_verify_save(args):
+    from .ingest import detect_and_load, find_save_root
+    from .verify import verify_files
+    p = Path(args.path)
+    if p.is_dir():
+        files = {f.relative_to(p).as_posix(): f.read_bytes() for f in sorted(p.rglob("*")) if f.is_file()}
+        folder = p.name
+    else:
+        cand = detect_and_load(p.read_bytes(), p.name)
+        folder, _parsed, files = find_save_root(cand)
+    report = verify_files(files, folder_name=folder)
+    print(json.dumps(report, indent=2))
+    return 0 if report["ok"] else 2
+
+
+def cmd_verify_catalog(args):
+    from .verify import verify_catalog_dir
+    report = verify_catalog_dir(Path(args.catalog))
+    print(json.dumps(report, indent=2))
+    return 0 if report["installable_count"] == report["total"] or args.allow_noninstallable else 2
+
+
 def cmd_titles_seed(args):
     from .fetcher import PoliteFetcher
     from .titles import fetch_gamedb_titles, write_titles_csv
@@ -331,6 +355,13 @@ def main(argv=None):
     ts = sub.add_parser("titles-seed", help="fetch the canonical PS3 title list (GameDB) as CSV")
     ts.add_argument("--out", required=True); ts.add_argument("--interval", type=float, default=0.5)
     ts.set_defaults(fn=cmd_titles_seed)
+
+    vs = sub.add_parser("verify-save", help="deep-verify one save folder/zip (RPCS3 listing simulation)")
+    vs.add_argument("path"); vs.set_defaults(fn=cmd_verify_save)
+
+    vc = sub.add_parser("verify-catalog", help="audit every blob in a built catalog")
+    vc.add_argument("catalog"); vc.add_argument("--allow-noninstallable", action="store_true")
+    vc.set_defaults(fn=cmd_verify_catalog)
 
     args = p.parse_args(argv)
     return args.fn(args)

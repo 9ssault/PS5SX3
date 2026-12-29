@@ -43,6 +43,20 @@ def quality_of(manifest) -> str:
     return "unverified"
 
 
+def is_installable(manifest) -> bool:
+    """Installable = decrypted-ready AND deep verification passed
+    (legacy manifests without a verification report keep old behaviour
+    only when they also carry no installable=False marker)."""
+    if manifest.get("decrypt", {}).get("state") != "ready":
+        return False
+    if manifest.get("installable") is False:
+        return False
+    verification = manifest.get("verification")
+    if verification is not None and not verification.get("ok", False):
+        return False
+    return True
+
+
 def load_manifests(publish_dir: Path, blocklist: set):
     out = []
     for p in sorted(publish_dir.rglob("*.json")):
@@ -94,7 +108,7 @@ def build_catalog(publish_dir: Path, blobs_dir: Path, out_dir: Path,
         (out_dir / "titles" / f"{tid}.json").write_text(json.dumps(rows_sorted, indent=2, sort_keys=True))
         shards.setdefault(tid[:2], []).append(
             {"title_id": tid, "count": len(rows_sorted),
-             "installable": sum(1 for r in rows_sorted if r["decrypt"]["state"] == "ready"),
+             "installable": sum(1 for r in rows_sorted if is_installable(r)),
              "updated_at": max((r.get("source", {}).get("fetched_at", 0) for r in rows_sorted), default=0)})
 
     for shard, entries in sorted(shards.items()):
@@ -117,7 +131,7 @@ def build_catalog(publish_dir: Path, blobs_dir: Path, out_dir: Path,
         "built_at": int(time.time()),
         "shard_count": len(shards),
         "save_count": len(manifests),
-        "installable": sum(1 for m in manifests if m["decrypt"]["state"] == "ready"),
+        "installable": sum(1 for m in manifests if is_installable(m)),
         "shards": sorted(shards),
     }
     (out_dir / "index.json").write_text(json.dumps(index, indent=2, sort_keys=True))
@@ -126,7 +140,7 @@ def build_catalog(publish_dir: Path, blobs_dir: Path, out_dir: Path,
 
     # shelf line format (tab-separated, backslash-escaped free text)
     lines = [INDEX_TXT_HEADER]
-    for m in sorted((m for m in manifests if m["decrypt"]["state"] == "ready" and m.get("blob_sha256")),
+    for m in sorted((m for m in manifests if is_installable(m) and m.get("blob_sha256")),
                     key=lambda r: (r["title_id"], r["id"])):
         cols = [
             m["id"], m["title_id"], m.get("savedata_id", ""), m.get("region", ""),
@@ -142,7 +156,7 @@ def build_catalog(publish_dir: Path, blobs_dir: Path, out_dir: Path,
         lines.append("\t".join(cols))
     (out_dir / "index.txt").write_text("\n".join(lines) + "\n")
 
-    have = {t: sum(1 for r in rows if r["decrypt"]["state"] == "ready") for t, rows in by_title.items()}
+    have = {t: sum(1 for r in rows if is_installable(r)) for t, rows in by_title.items()}
     coverage = {
         "titles_total": len(titles),
         "titles_with_saves": sum(1 for v in have.values() if v > 0),

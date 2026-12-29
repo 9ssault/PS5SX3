@@ -199,10 +199,18 @@ def _safe_folder_name(name: str) -> str:
     return name
 
 
+HARD_VERIFY_FAILS = {"sfo_present", "sfo_parse", "title_id_derivable", "payload_present",
+                     "no_executables", "no_case_collisions", "manifest_hashes"}
+
+
 def build_manifest(cand: Candidate, files: dict, parsed, provenance: dict, root_name: str = "") -> dict:
-    title_id = parsed.title_id
+    from .verify import derive_title_id, verify_files
+    # Real PS3 saves carry no TITLE_ID key (Apollo corpus-verified):
+    # identity is SAVEDATA_DIRECTORY[:9], then the folder name.
+    title_id = derive_title_id(parsed, root_name)
     if not TITLE_ID_RE.match(title_id or ""):
-        raise IngestError(f"bad TITLE_ID in PARAM.SFO: {title_id!r}")
+        raise IngestError(f"no derivable TITLE_ID in PARAM.SFO (TITLE_ID={parsed.get_string('TITLE_ID')!r}, "
+                          f"SAVEDATA_DIRECTORY={parsed.get_string('SAVEDATA_DIRECTORY')!r})")
     files_meta = [{"path": rel, "size": len(data), "sha256": sha256_bytes(data)}
                   for rel, data in sorted(files.items())]
     # Folder the game expects on disk: SAVEDATA_DIRECTORY in the SFO wins
@@ -224,7 +232,7 @@ def build_manifest(cand: Candidate, files: dict, parsed, provenance: dict, root_
         decrypt_state = "ready"
     protected_markers = sorted(k[1:] for k in parsed.entries if k.startswith("*"))
     verified_on = provenance.get("verified_on", [])
-    return {
+    manifest = {
         "schema_version": SCHEMA_VERSION,
         "id": normalized_hash(files)[:32],
         "title": parsed.title,
@@ -261,12 +269,25 @@ def build_manifest(cand: Candidate, files: dict, parsed, provenance: dict, root_
                      if pfd_present and decrypt_state == "needs_decrypt" else ""),
         },
         "quality": quality_of(verified_on),
+        "subtitle": parsed.get_string("SUB_TITLE") or parsed.get_string("SUBTITLE"),
         "verified_on": verified_on,
         "files": files_meta,
         "icon": "ICON0.PNG" if "ICON0.PNG" in files else "",
         "size": sum(f["size"] for f in files_meta),
         "normalized_sha256": normalized_hash(files),
     }
+    # Deep verification gate (verify.py): hard failures quarantine the
+    # save outright; RPCS3-listing failures publish inspectable but
+    # installable=False, and the catalog builder excludes them from
+    # the installable index. A pulled save must work - or say why not.
+    report = verify_files(files, folder_name=folder_name, manifest=manifest)
+    manifest["verification"] = report
+    hard = [f for f in report["failed"] if f in HARD_VERIFY_FAILS]
+    if hard:
+        raise IngestError(f"verification failed ({', '.join(hard)}): "
+                          + "; ".join(c["detail"] for c in report["checks"] if c["name"] in hard))
+    manifest["installable"] = bool(report["ok"] and decrypt_state == "ready")
+    return manifest
 
 
 def package_blob(files: dict, manifest: dict) -> bytes:

@@ -34,6 +34,8 @@ def demo_sfo_bytes(title_id="TEST00001", savedata_id="TEST00001-DEMO01"):
     s.set_string("TITLE_ID", title_id)
     s.set_string("SAVEDATA_ID", savedata_id)
     s.set_string("TITLE", "Demo")
+    s.set_string("CATEGORY", "SD")
+    s.set_string("SAVEDATA_DIRECTORY", savedata_id)
     s.set_int("ATTRIBUTE", 7)
     return sfo_mod.build(s)
 
@@ -302,6 +304,108 @@ class AccuracyTest(unittest.TestCase):
         self.assertEqual(quality_of([{"build": "x", "method": "rpcs3-smoke"}]), "smoke_tested")
         self.assertEqual(quality_of([{"build": "x", "method": "static"}]), "static")
         self.assertEqual(quality_of([]), "unverified")
+
+
+class VerifyTest(unittest.TestCase):
+    def _sfo(self, **kw):
+        s = sfo_mod.Sfo()
+        for k, v in kw.items():
+            if isinstance(v, int):
+                s.set_int(k, v)
+            else:
+                s.set_string(k, v)
+        return sfo_mod.build(s)
+
+    def test_good_save_verifies_and_lists(self):
+        from ps5saves.verify import rpcs3_would_list, verify_files
+        files = {
+            "PARAM.SFO": self._sfo(TITLE_ID="TEST00001", CATEGORY="SD", SAVEDATA_DIRECTORY="TEST00001-DEMO01", TITLE="Demo"),
+            "SAVE.DAT": b"x" * 64,
+            "ICON0.PNG": b"\x89PNG\r\n\x1a\n" + b"\x00" * 8,
+        }
+        rep = verify_files(files, folder_name="TEST00001-DEMO01")
+        self.assertTrue(rep["ok"], rep)
+        self.assertTrue(rep["rpcs3_would_list"])
+        self.assertTrue(rpcs3_would_list(files, "TEST00001-DEMO01")[0])
+
+    def test_missing_category_would_not_list_in_rpcs3(self):
+        from ps5saves.verify import rpcs3_would_list, verify_files
+        files = {"PARAM.SFO": self._sfo(TITLE_ID="TEST00001", TITLE="Demo"), "SAVE.DAT": b"x" * 8}
+        listed, reasons = rpcs3_would_list(files, "TEST00001")
+        self.assertFalse(listed)
+        self.assertTrue(any("CATEGORY" in r for r in reasons))
+        rep = verify_files(files, folder_name="TEST00001")
+        self.assertFalse(rep["ok"])
+        self.assertIn("rpcs3_would_list", rep["failed"])
+
+    def test_apollo_shape_no_title_id_key(self):
+        # Mirrors a real apollo-saves PS3 entry: identity only in
+        # SAVEDATA_DIRECTORY, CATEGORY=SD, PARAM.PFD present.
+        with tempfile.TemporaryDirectory() as td:
+            lay = Layout(Path(td) / "work")
+            sfo = sfo_mod.Sfo()
+            sfo.set_string("TITLE", "MotorStorm-like")
+            sfo.set_string("CATEGORY", "SD")
+            sfo.set_string("SAVEDATA_DIRECTORY", "BCES00006")
+            sfo.set_string("SUB_TITLE", "sub")
+            data = make_zip({
+                "BCES00006/PARAM.SFO": sfo_mod.build(sfo),
+                "BCES00006/PARAM.PFD": b"\x00" * 128,
+                "BCES00006/AUTOSAVE.DAT": b"y" * 256,
+            })
+            m = ingest_bytes(data, "a.zip", {}, lay.db, lay.cold, lay.blobs, lay.publish)
+            self.assertEqual(m["title_id"], "BCES00006")
+            self.assertEqual(m["decrypt"]["state"], "needs_decrypt")
+            self.assertEqual(m["folder_name"], "BCES00006")
+            self.assertTrue(m["verification"]["rpcs3_would_list"])
+
+    def test_case_collision_and_empty_payload_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            lay = Layout(Path(td) / "work")
+            good = self._sfo(TITLE_ID="TEST00001", CATEGORY="SD", SAVEDATA_DIRECTORY="TEST00001", TITLE="D")
+            collide = make_zip({"TEST00001/PARAM.SFO": good, "TEST00001/SAVE.DAT": b"a", "TEST00001/save.dat": b"b"})
+            with self.assertRaises(IngestError):
+                ingest_bytes(collide, "c.zip", {}, lay.db, lay.cold, lay.blobs, lay.publish)
+            empty = make_zip({"TEST00001/PARAM.SFO": good, "TEST00001/ICON0.PNG": b"\x89PNG\r\n\x1a\n"})
+            with self.assertRaises(IngestError):
+                ingest_bytes(empty, "e.zip", {}, lay.db, lay.cold, lay.blobs, lay.publish)
+
+    def test_manifest_hash_tamper_detected(self):
+        from ps5saves.verify import verify_files
+        files = {"PARAM.SFO": self._sfo(TITLE_ID="TEST00001", CATEGORY="SD", SAVEDATA_DIRECTORY="TEST00001", TITLE="D"),
+                 "SAVE.DAT": b"real payload bytes"}
+        manifest = {"files": [{"path": "PARAM.SFO", "sha256": hashlib.sha256(files["PARAM.SFO"]).hexdigest()},
+                              {"path": "SAVE.DAT", "sha256": "0" * 64}]}
+        rep = verify_files(files, folder_name="TEST00001", manifest=manifest)
+        self.assertFalse(rep["ok"])
+        self.assertIn("manifest_hashes", rep["failed"])
+
+    def test_catalog_excludes_unverified_rows_and_audits_blobs(self):
+        from ps5saves.verify import verify_catalog_dir
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lay = Layout(root / "work")
+            folder = root / "TEST00001-DEMO01"
+            make_demo_save(folder, "TEST00001", "TEST00001-DEMO01", "Demo", 5, 1)
+            m = ingest_path(folder, {}, lay.db, lay.cold, lay.blobs, lay.publish)
+            self.assertTrue(m["verification"]["ok"], m["verification"])
+            out = root / "catalog"
+            idx = build_catalog(lay.publish, lay.blobs, out, titles=["TEST00001"])
+            self.assertEqual(idx["installable"], 1)
+            audit = verify_catalog_dir(out)
+            self.assertEqual(audit["installable_count"], 1)
+            self.assertEqual(audit["ok_count"], 1)
+            # Tamper with the published manifest: verification fails,
+            # the row must drop out of installable/index.txt on rebuild.
+            pub = root / "work" / "published" / "TEST00001" / f"{m['id']}.json"
+            bad = json.loads(pub.read_text())
+            bad["verification"] = {"ok": False, "rpcs3_would_list": False, "checks": [], "failed": ["rpcs3_would_list"]}
+            bad["installable"] = False
+            pub.write_text(json.dumps(bad, indent=2, sort_keys=True))
+            out2 = root / "catalog2"
+            idx2 = build_catalog(lay.publish, lay.blobs, out2, titles=["TEST00001"])
+            self.assertEqual(idx2["installable"], 0)
+            self.assertEqual(len((out2 / "index.txt").read_text().splitlines()), 1)
 
 
 if __name__ == "__main__":

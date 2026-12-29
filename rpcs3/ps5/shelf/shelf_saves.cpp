@@ -283,7 +283,7 @@ namespace shelf
 			row.savedata_id = sfo_string(reg, "SAVEDATA_ID");
 			row.savedata_directory = sfo_string(reg, "SAVEDATA_DIRECTORY");
 			row.title = sfo_string(reg, "TITLE", sfo_string(reg, "SAVEDATA_TITLE", row.folder_name));
-			row.subtitle = sfo_string(reg, "SUBTITLE");
+			row.subtitle = sfo_string(reg, "SUB_TITLE", sfo_string(reg, "SUBTITLE"));
 			row.detail = sfo_string(reg, "DETAIL");
 			row.game_version = sfo_string(reg, "APP_VERSION", sfo_string(reg, "VERSION"));
 			if (row.title_id.empty() && is_standard_title_id(row.folder_name.substr(0, 9)))
@@ -400,21 +400,65 @@ namespace shelf
 		sfo_registry reg;
 		if (!parse_sfo_file((fs::path(strip_slash(staged_path)) / "PARAM.SFO").string(), reg, error))
 			return false;
-		const std::string tid = sfo_string(reg, "TITLE_ID");
+		// Real PS3 saves name no TITLE_ID (Apollo corpus-verified): the
+		// identity is SAVEDATA_DIRECTORY[:9], then the folder name.
+		const std::string sdir_raw = sfo_string(reg, "SAVEDATA_DIRECTORY");
+		std::string tid = sfo_string(reg, "TITLE_ID");
+		if (!is_standard_title_id(tid) && sdir_raw.size() >= 9 && is_standard_title_id(sdir_raw.substr(0, 9)))
+			tid = sdir_raw.substr(0, 9);
+		if (!is_standard_title_id(tid))
+		{
+			const std::string leaf0 = fs::path(strip_slash(staged_path)).filename().string();
+			if (leaf0.size() >= 9 && is_standard_title_id(leaf0.substr(0, 9)))
+				tid = leaf0.substr(0, 9);
+		}
 		const std::string sid = sfo_string(reg, "SAVEDATA_ID");
-		if (tid.empty() || !is_standard_title_id(tid)) { error = "staged PARAM.SFO has no usable TITLE_ID"; return false; }
+		if (tid.empty() || !is_standard_title_id(tid)) { error = "staged PARAM.SFO has no derivable TITLE_ID (TITLE_ID/SAVEDATA_DIRECTORY/folder)"; return false; }
 		if (!expect_title_id.empty() && tid != expect_title_id) { error = "TITLE_ID mismatch: staged " + tid + ", expected " + expect_title_id; return false; }
 		if (!expect_savedata_id.empty() && !sid.empty() && sid != expect_savedata_id) { error = "SAVEDATA_ID mismatch: staged " + sid + ", expected " + expect_savedata_id; return false; }
+		// RPCS3's PSF loader rejects SFOs outside its category list (real
+		// saves carry SD) and cellSaveData then silently skips the save:
+		// refuse here instead of installing a save that will not show up.
+		{
+			const std::string cat = sfo_string(reg, "CATEGORY");
+			static const char* valid_cats[] = {"GD", "DG", "HG", "AM", "AP", "AS", "AT", "AV", "BV", "WT", "HM", "CB", "SF", "2P", "2G", "1P", "PP", "MN", "PE", "2D", "SD", "MS"};
+			bool cat_ok = false;
+			for (const char* v : valid_cats) if (cat == v) cat_ok = true;
+			if (!cat_ok) { error = "PARAM.SFO CATEGORY '" + cat + "' is missing/invalid - RPCS3 would skip this save"; return false; }
+		}
+		// Payload presence: a folder holding only SFO/icon/artwork is junk.
+		{
+			std::error_code pec;
+			size_t payload = 0;
+			for (const auto& e : fs::recursive_directory_iterator(strip_slash(staged_path), pec))
+			{
+				if (!e.is_regular_file(pec)) continue;
+				const std::string name = e.path().filename().string();
+				if (name != "PARAM.SFO" && name != "PARAM.PFD" && name != "ICON0.PNG" && name != "ICON1.PAM" && name != "PIC1.PNG" && name != "SND0.AT3")
+					payload++;
+			}
+			if (payload == 0) { error = "staged save has no payload file (only PARAM.SFO/icon/artwork)"; return false; }
+		}
 		// The folder the game looks for is SAVEDATA_DIRECTORY from its own
-		// SFO (RPCS3 cellSaveData reads exactly that key); only fall back
-		// to <TITLEID>-<SAVEDATA_ID> when it is absent or implausible.
+		// SFO (RPCS3 cellSaveData reads exactly that key), subject to
+		// sysutil_check_name_string: A-Z/0-9/-/_ only, first char not '_',
+		// fits 32 incl. NUL. Fall back to <TITLEID>-<SAVEDATA_ID>.
+		auto rpcs3_name_ok = [](const std::string& n) {
+			if (n.empty() || n.size() > 31 || n[0] == '_') return false;
+			for (const char c : n)
+				if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+					return false;
+			return true;
+		};
 		std::string leaf;
 		const std::string sdir = sfo_string(reg, "SAVEDATA_DIRECTORY");
-		if (!sdir.empty() && sdir.size() <= 64 && sdir.find('/') == std::string::npos && sdir.find('\\') == std::string::npos &&
-			sdir != "." && sdir != ".." && (sdir.size() < 9 || sdir.compare(0, 9, tid) == 0))
+		if (rpcs3_name_ok(sdir) && (sdir.size() < 9 || sdir.compare(0, 9, tid) == 0))
 			leaf = sdir;
 		else
-			leaf = sid.empty() ? tid : tid + "-" + sid;
+		{
+			const std::string cand = sid.empty() ? tid : tid + "-" + sid;
+			leaf = rpcs3_name_ok(cand) ? cand : tid;
+		}
 		const std::string dest = (fs::path(dirs.savedata) / leaf).string();
 		std::error_code ec;
 		fs::create_directories(dirs.savedata, ec);

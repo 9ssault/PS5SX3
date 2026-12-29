@@ -83,6 +83,43 @@ The signed index carries the tier per row (`quality=` in index.txt,
 `quality` in JSON shards); broken-report votes demote rank, never
 rewrite history. See `catalog.py:quality_of`.
 
+## Verification gate — "a pulled save must work" (rev 4)
+
+`pipeline/ps5saves/verify.py` simulations are taken line-by-line from
+RPCS3 sources (`cellSaveData.cpp` enumeration, `sysutil_check_name_string`
+charset/length, `Loader/PSF.cpp` category list), and a real
+apollo-saves PS3 entry (`BCES00006`, 11 SFO keys) was run through it:
+identity derives from `SAVEDATA_DIRECTORY[:9]` when `TITLE_ID` is
+absent (it usually is), `CATEGORY=SD` + valid dir name ⇒
+`rpcs3_would_list=True`, `PARAM.PFD` ⇒ `needs_decrypt`. Ingest hard-
+rejects unparseable SFOs, underivable identity, payload-free folders,
+case-colliding names (exFAT data roots) and executables; soft failures
+(category/dirname) publish inspectable with `installable=False` and
+are excluded from the installable index and counts. `verify-catalog`
+audits every blob a built catalog would serve (hash + package +
+listing simulation). The shelf mirrors the gate at install time:
+bad/missing CATEGORY or payload-free folders are refused
+(`install_save_folder`). An optional headless-RPCS3 boot harness
+(`tools/smoke_rpcs3.py`, needs your own game image) can raise a row
+to the `smoke_tested` tier from RPCS3's own log.
+
+## SDK confirmation (rev 4)
+
+PS5SX3's title toolchain is the open PS5_PayloadSDK (mihawk-99 fork,
+pinned in `tools/ps5/setup-toolchain.sh`) + LLVM — not Sony's SDK.
+`tools/sdk-check.sh` object-compiles all five shelf sources with
+`prospero-clang++` (C++20) for `x86_64-sie-ps5`, links a payload
+self-test ELF (`tools/sdk_payload_main.cpp`), and that ELF was run
+on the live console via elfldr: **RESULT PASS (10/10)** written to
+`/data/ps5sx3-saves-sdk-test.txt` and fetched back over FTP
+(evidence in the workspace `evidence/ps5sx3-ftp-20261228/`).
+` shelf_save_index.cpp` compiles SDK-side too; its zip path needs
+`3rdparty::zlib` from the title CMake link (already present upstream),
+so the payload test links the other four modules. Remaining SDK
+step: full `rpcs3_ps5` title build via upstream
+`tools/ps5/build-ps5.sh` (needs their toolchain download) — the
+shelf sources are in its `_ps5_launcher` list on the fork branch.
+
 ## What is still honestly missing
 
 - Full PFD decrypt/resign in the pipeline (Apollo layer): the

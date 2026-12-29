@@ -29,7 +29,22 @@ make test        # python pipeline tests + C++ shelf tests (incl. catalog instal
 make demo        # same, after seeding the demo catalog
 ```
 
-Expected: 24 python tests green, C++ self-test prints `ALL PASS`.
+Expected: 30 python tests green, C++ self-test prints `ALL PASS`.
+
+SDK confirmation (Prospero payload SDK, the toolchain PS5SX3 uses):
+
+```bash
+tools/sdk-check.sh --compile-only   # all shelf sources -> PS5 objects
+tools/sdk-check.sh                  # + payload ELF; run via elfldr, fetch /data/ps5sx3-saves-sdk-test.txt
+```
+
+Save verification gate:
+
+```bash
+cd pipeline
+python3 -m ps5saves.cli verify-save path/to/save-or.zip
+python3 -m ps5saves.cli verify-catalog ../build/demo-catalog --allow-noninstallable
+```
 
 ## Pipeline quickstart
 

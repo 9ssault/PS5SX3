@@ -58,6 +58,7 @@ int main(int argc, char** argv)
 	sfo_set_string(reg, "TITLE_ID", "TEST00001");
 	sfo_set_string(reg, "SAVEDATA_ID", "TEST00001-DEMO01");
 	sfo_set_string(reg, "TITLE", "Demo Adventure");
+	sfo_set_string(reg, "CATEGORY", "SD");
 	sfo_set_integer(reg, "ATTRIBUTE", 0x2A);
 	const auto sfo_bytes = build_sfo(reg);
 	check(sfo_bytes.size() > 20 && sfo_bytes[0] == 0 && sfo_bytes[1] == 'P', "sfo magic");
@@ -225,8 +226,9 @@ int main(int argc, char** argv)
 		sfo_registry reg2;
 		sfo_set_string(reg2, "TITLE_ID", "TEST00009");
 		sfo_set_string(reg2, "SAVEDATA_ID", "WHATEVER01");
-		sfo_set_string(reg2, "SAVEDATA_DIRECTORY", "TEST00009_savedata_01");
+		sfo_set_string(reg2, "SAVEDATA_DIRECTORY", "TEST00009_SAVEDATA_01");
 		sfo_set_string(reg2, "TITLE", "Dir Name Test");
+		sfo_set_string(reg2, "CATEGORY", "SD");
 		const fs::path stage = work / "stage-dirname";
 		fs::create_directories(stage);
 		write_bytes(stage / "PARAM.SFO", build_sfo(reg2));
@@ -234,8 +236,31 @@ int main(int argc, char** argv)
 		std::string installed;
 		const bool ok = install_save_folder(stage.string(), "TEST00009", "", dirs, installed, err);
 		check(ok, "install with SAVEDATA_DIRECTORY: " + err);
-		check(installed.find("TEST00009_savedata_01") != std::string::npos &&
+		check(installed.find("TEST00009_SAVEDATA_01") != std::string::npos &&
 			  fs::is_regular_file(fs::path(installed) / "PARAM.SFO"), "installed under SAVEDATA_DIRECTORY leaf");
+	}
+
+	// Install refuses what RPCS3 would silently skip.
+	{
+		auto stage = [&](const std::string& leaf, const std::string& cat, bool payload) {
+			sfo_registry r;
+			sfo_set_string(r, "TITLE_ID", "TEST00008");
+			sfo_set_string(r, "SAVEDATA_DIRECTORY", "TEST00008");
+			sfo_set_string(r, "TITLE", "Gate Test");
+			if (!cat.empty()) sfo_set_string(r, "CATEGORY", cat);
+			const fs::path dir = work / leaf;
+			fs::create_directories(dir);
+			write_bytes(dir / "PARAM.SFO", build_sfo(r));
+			if (payload) write_bytes(dir / "SAVE.DAT", {1, 2, 3});
+			return dir;
+		};
+		std::string installed_bad;
+		check(!install_save_folder(stage("stage-badcat", "XX", true).string(), "TEST00008", "", dirs, installed_bad, err),
+			  "install refuses invalid CATEGORY");
+		check(!install_save_folder(stage("stage-nocat", "", true).string(), "TEST00008", "", dirs, installed_bad, err),
+			  "install refuses missing CATEGORY");
+		check(!install_save_folder(stage("stage-nopayload", "SD", false).string(), "TEST00008", "", dirs, installed_bad, err),
+			  "install refuses payload-free folder");
 	}
 
 	// Catalog: load the pipeline's index.txt and install a real blob.
