@@ -82,7 +82,7 @@ def generate(catalog_dir, out_path) -> dict:
   <p class="row"><span class="badge {cls}">{label}</span>{dl}{src_html}</p></div></article>""")
     page = _PAGE.replace("%%COUNT%%", str(installable)).replace("%%TOTAL%%", str(len(rows))) \
                 .replace("%%CARDS%%", "\n".join(cards))
-    Path(out_path).write_text(page)
+    Path(out_path).write_text(page.encode("utf-8", "replace").decode("utf-8"))
     return {"rows": len(rows), "installable": installable, "out": str(out_path)}
 
 

@@ -154,7 +154,11 @@ def build_catalog(publish_dir: Path, blobs_dir: Path, out_dir: Path,
             _esc((m.get("source") or {}).get("url", "")),
         ]
         lines.append("\t".join(cols))
-    (out_dir / "index.txt").write_text("\n".join(lines) + "\n")
+    # Titles from scraped archives can carry undecodable bytes (lone
+    # surrogates): sanitise them so the index.txt is valid UTF-8.
+    text = "\n".join(lines) + "\n"
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    (out_dir / "index.txt").write_text(text)
 
     have = {t: sum(1 for r in rows if is_installable(r)) for t, rows in by_title.items()}
     coverage = {
