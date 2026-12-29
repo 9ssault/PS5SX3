@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "title_id": "TEST00001",
+  "file": "SAVE.DAT",
+  "source": "pipeline-selftest fixture; offsets planted by make_demo_save, checksum crc32 except_self discovered by discover_checksums in tests",
+  "checksum": {"type": "crc32", "offset": 0, "length": 4, "endian": "little", "cover": "except_self"},
+  "fields": [
+    {"id": "gold", "label": "Gold", "offset": 16, "type": "u32", "endian": "little", "stat": "cash", "min": 0, "max": 999999999},
+    {"id": "level", "label": "Level", "offset": 20, "type": "u32", "endian": "little", "stat": "level", "min": 1, "max": 255},
+    {"id": "unlocked", "label": "Bonus unlocked", "offset": 24, "type": "flag", "endian": "little", "stat": "bonus"}
+  ],
+  "verified_on": [{"build": "pipeline-selftest", "method": "static"}]
+}

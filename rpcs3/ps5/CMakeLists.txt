@@ -315,6 +315,11 @@ if(_ps5_launcher)
         shelf/shelf_sound.cpp
         shelf/shelf_text.cpp
         shelf/shelf_ui.cpp
+        shelf/shelf_saves.cpp
+        shelf/shelf_save_index.cpp
+        shelf/shelf_save_editor.cpp
+        shelf/shelf_save_scanner.cpp
+        shelf/shelf_json.cpp
         shelf/shelf_ps3_art.cpp
         shelf/third_party/qrcodegen/qrcodegen.c) # (2026-11-22) the RPCN card's QR code (MIT, Project Nayuki; as PS5SX2)
     if(RPCS3_PS5_HOST_LAUNCHER)

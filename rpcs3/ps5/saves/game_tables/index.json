@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "tables": [
+    {"title_id": "TEST00001", "file": "TEST00001.json", "kind": "verified", "basis": "pipeline-selftest fixture (synthetic demo save, not a commercial title)"}
+  ],
+  "genre_profiles": "genre_profiles.json"
+}

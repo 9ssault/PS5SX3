@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "purpose": "Stat search profiles for the automatic value finder. One entry per canonical stat: the names players/readers use (EN/JP/CN/KR/RU/DE/FR/ES), likely encodings in rank order, plausible ranges, and pair rules. The compiled shelf/pipeline defaults mirror these values; GUESS confidence is a ranking score, never proof - exact-known and triangulated diffs outrank every profile here.",
+  "encoding_rank": ["u32", "f32", "u16", "i32", "u8", "u64", "f64"],
+  "stats": [
+    {
+      "id": "cash",
+      "label": "Cash",
+      "aliases": {"en": ["cash", "money", "gold", "credits", "currency", "funds", "wallet"], "jp": ["所持金", "お金", "ゴールド", "通貨"], "cn": ["金钱", "金币", "现金", "货币"], "kr": ["소지금", "머니", "골드", "크레딧"], "ru": ["деньги", "золото", "кредиты", "валюта"], "de": ["Geld", "Gold", "Kredite", "Währung"], "fr": ["argent", "or", "crédits", "monnaie"], "es": ["dinero", "oro", "créditos", "moneda"]},
+      "encodings": ["u32", "i32", "u16", "f32"],
+      "range": [1, 999999999],
+      "hints": ["often a round number (multiples of 5/10 rank higher)", "spending/earning gives a clean delta for triangulated diff", "watch for a second copy (display mirror) at another offset"]
+    },
+    {
+      "id": "health",
+      "label": "Health",
+      "aliases": {"en": ["health", "hp", "hit points", "life", "vitality"], "jp": ["体力", "HP", "ライフ"], "cn": ["生命", "血量", "体力"], "kr": ["체력", "HP", "생명"], "ru": ["здоровье", "HP", "жизни"], "de": ["Gesundheit", "LP", "Lebenspunkte"], "fr": ["santé", "PV", "points de vie"], "es": ["salud", "PV", "puntos de vida"]},
+      "encodings": ["f32", "u32", "i32", "u16"],
+      "range": [1, 1000000],
+      "pair": "max_health",
+      "hints": ["current sits immediately before max (same type/endian) - the strongest heuristic signal", "bars with no digits: use scan_between around the readable fraction", "damage/heal gives negative/positive deltas for triangulation"]
+    },
+    {
+      "id": "max_health",
+      "label": "Max health",
+      "aliases": {"en": ["max health", "max hp", "maximum life"], "jp": ["最大体力", "最大HP"], "cn": ["最大生命", "生命上限"], "kr": ["최대 체력", "최대 HP"], "ru": ["максимум здоровья"], "de": ["max. Gesundheit"], "fr": ["santé maximale"], "es": ["salud máxima"]},
+      "encodings": ["f32", "u32", "i32", "u16"],
+      "range": [1, 1000000],
+      "pair_of": "health",
+      "hints": ["current <= max always; a candidate above its neighbour is not a pair"]
+    },
+    {
+      "id": "stamina",
+      "label": "Stamina",
+      "aliases": {"en": ["stamina", "endurance", "energy"], "jp": ["スタミナ", "持久力"], "cn": ["耐力", "精力"], "kr": ["스태미나", "지구력"], "ru": ["выносливость", "стамина"], "de": ["Ausdauer", "Stamina"], "fr": ["endurance", "énergie"], "es": ["resistencia", "energía"]},
+      "encodings": ["f32", "u32", "u16"],
+      "range": [1, 1000000],
+      "pair": "max_stamina",
+      "hints": ["drains/regens fast in memory saves only if written continuously - snapshot right after an action"]
+    },
+    {
+      "id": "mana",
+      "label": "Mana",
+      "aliases": {"en": ["mana", "mp", "magic points"], "jp": ["魔力", "MP"], "cn": ["法力", "MP"], "kr": ["마나", "MP"], "ru": ["мана", "MP"], "de": ["Mana", "MP"], "fr": ["mana", "PM"], "es": ["maná", "PM"]},
+      "encodings": ["u32", "f32", "u16", "i32"],
+      "range": [0, 1000000],
+      "pair": "max_mana",
+      "hints": ["0 is meaningful for mana/ammo - exact-zero scans need an exact-known diff, heuristics skip 0"]
+    },
+    {
+      "id": "level",
+      "label": "Level",
+      "aliases": {"en": ["level", "lv"], "jp": ["レベル", "Lv"], "cn": ["等级"], "kr": ["레벨"], "ru": ["уровень"], "de": ["Level", "Stufe"], "fr": ["niveau"], "es": ["nivel"]},
+      "encodings": ["u8", "u16", "u32"],
+      "range": [1, 100],
+      "hints": ["small integers are the noisiest lone-value guess - confirm with a level-up diff"]
+    },
+    {
+      "id": "xp",
+      "label": "XP",
+      "aliases": {"en": ["xp", "experience", "exp"], "jp": ["経験値", "EXP"], "cn": ["经验"], "kr": ["경험치", "EXP"], "ru": ["опыт", "EXP"], "de": ["Erfahrung", "EP"], "fr": ["expérience", "EXP"], "es": ["experiencia", "EXP"]},
+      "encodings": ["u32", "i32", "u64"],
+      "range": [0, 2000000000],
+      "hints": ["grows monotonically across snapshots; pairs with level nearby"]
+    },
+    {
+      "id": "score",
+      "label": "Score",
+      "aliases": {"en": ["score", "points"], "jp": ["スコア", "得点"], "cn": ["分数", "得分"], "kr": ["점수", "스코어"], "ru": ["счёт", "очки"], "de": ["Punktzahl", "Score"], "fr": ["score", "points"], "es": ["puntuación", "puntos"]},
+      "encodings": ["u32", "i32", "f32", "u64"],
+      "range": [0, 9999999999],
+      "hints": ["arcade/sports titles: often f32 or u64"]
+    },
+    {
+      "id": "ammo",
+      "label": "Ammo",
+      "aliases": {"en": ["ammo", "ammunition", "bullets", "rounds"], "jp": ["弾薬", "残弾"], "cn": ["弹药", "子弹"], "kr": ["탄약", "잔탄"], "ru": ["патроны", "боеприпасы"], "de": ["Munition", "Patronen"], "fr": ["munitions", "balles"], "es": ["munición", "balas"]},
+      "encodings": ["u16", "u32", "u8"],
+      "range": [0, 9999],
+      "hints": ["firing gives a clean -1/-N delta; reserve ammo may sit beside magazine ammo"]
+    }
+  ],
+  "confidence_tiers": {
+    "checksum_verified_all_snapshots": 1.0,
+    "exact_known_value_aligned": 0.97,
+    "triangulated_delta_match_all_steps": 0.97,
+    "exact_known_value_unaligned": 0.85,
+    "changed_every_step_multi_snapshot": 0.8,
+    "current_max_pair": 0.8,
+    "between_displayed_float_aligned": 0.9,
+    "lone_heuristic_plausible_range": 0.25,
+    "note": "Tiers are ranking scores shared by shelf_save_scanner.cpp and pipeline valuefind.py. A lone heuristic candidate is a lead, not an edit target - the editor labels it as such."
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "note": "Search profiles only: which stats to hunt first per genre, in which encodings. No offsets, no per-game claims. Confirm every hit with exact-known or triangulated diff before editing.",
+  "genres": [
+    {"id": "rpg", "label": "RPG", "hunt_first": ["health", "mana", "cash", "level", "xp"], "encodings": ["u32", "f32", "u16"], "tips": ["party members repeat as record arrays - triangulate one member, the stride gives the rest", "gold spends in clean deltas"]},
+    {"id": "fps", "label": "FPS / TPS", "hunt_first": ["health", "ammo", "score"], "encodings": ["u32", "f32", "u16"], "tips": ["firing one round is a -1 delta", "reserve and magazine ammo often sit side by side"]},
+    {"id": "racing", "label": "Racing", "hunt_first": ["cash", "score"], "encodings": ["u32", "i32", "u64"], "tips": ["currency upgrades cost round numbers"]},
+    {"id": "sports", "label": "Sports", "hunt_first": ["cash", "xp", "level"], "encodings": ["u32", "i32"], "tips": ["career currency/morale move in large steps"]},
+    {"id": "action", "label": "Action-adventure", "hunt_first": ["health", "stamina", "cash"], "encodings": ["f32", "u32"], "tips": ["health pairs (current/max) are the giveaway", "bars without digits: scan_between on the readable fraction"]},
+    {"id": "strategy", "label": "Strategy / simulation", "hunt_first": ["cash", "score"], "encodings": ["u32", "f32", "i32", "u64"], "tips": ["multiple resources cluster together - diff one, neighbours are the rest"]}
+  ]
+}
