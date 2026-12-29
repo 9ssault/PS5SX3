@@ -12432,6 +12432,8 @@ namespace shelf
 		m_save_scroll.set(0.0f);
 		m_save_wait = 2; // ("Reading…" is drawn before the provider is asked)
 		m_save_sheet.target = 1.0f;
+		m_bg_blur.target = 1.0f; // dim and blur the XMB behind the page so the rows read clearly
+		m_bg_dim.target = 0.35f;
 		m_sounds.push_back(sound::open);
 	}
 
@@ -12440,6 +12442,8 @@ namespace shelf
 		m_mode = mode::browse;
 		m_save_wait = 0;
 		m_save_sheet.target = 0.0f;
+		m_bg_blur.target = 0.0f;
+		m_bg_dim.target = 0.0f;
 		m_sounds.push_back(sound::back);
 	}
 

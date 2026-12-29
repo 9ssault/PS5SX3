@@ -313,6 +313,81 @@ class ApolloSavesAdapter:
         return self.fetcher.fetch(record["file_url"])
 
 
+class BrewologyAdapter:
+    """Brewology's PS3 game saves (ps3.brewology.com/gamesaves): a game
+    list, a page per game, download links (get.php?d=...&system=ps3)."""
+    name = "brewology"
+    LIST = "https://ps3.brewology.com/gamesaves/savedgames.php?page=savedgames&system=ps3"
+
+    def __init__(self, fetcher: PoliteFetcher):
+        self.fetcher = fetcher
+
+    def discover(self, title_ids=None, limit=24):
+        out = []
+        r = self.fetcher.fetch_text(self.LIST)
+        if not r.ok:
+            return out
+        html = r.data.decode("utf-8", "replace")
+        games = sorted(set(re.findall(r"/gamesaves/savedgames\.php\?g=(\d+)&amp;system=ps3", html))) or \
+            sorted(set(re.findall(r"/gamesaves/savedgames\.php\?g=(\d+)&system=ps3", html)))
+        for gid in games[:limit]:
+            page_url = f"https://ps3.brewology.com/gamesaves/savedgame.php?g={gid}&system=ps3"
+            pr = self.fetcher.fetch_text(page_url)
+            if not pr.ok:
+                continue
+            ph = pr.data.decode("utf-8", "replace")
+            m = re.search(r"<title>([^<]+)</title>", ph)
+            title = (m.group(1).strip() if m else gid)
+            for link in sorted(set(re.findall(r"/gamesaves/get\.php\?d=(\d+)&amp;system=ps3", ph)))[:5] or \
+                        sorted(set(re.findall(r"/gamesaves/get\.php\?d=(\d+)&system=ps3", ph)))[:5]:
+                out.append(_record(self.name, page_url,
+                                   f"https://ps3.brewology.com/gamesave/get.php?d={link}&system=ps3",
+                                   title))
+        return out
+
+    def fetch(self, record):
+        return self.fetcher.fetch(record["file_url"])
+
+
+class Ps3NaviAdapter:
+    """PS3 Navi's Japanese save-data exchange (ps3navi.com/uplo): each
+    entry page links its zip through count.cgi?<name>.zip."""
+    name = "ps3navi"
+    LIST = "https://ps3navi.com/uplo/"
+
+    def __init__(self, fetcher: PoliteFetcher):
+        self.fetcher = fetcher
+
+    def discover(self, title_ids=None, limit=30):
+        out = []
+        r = self.fetcher.fetch_text(self.LIST)
+        if not r.ok:
+            return out
+        html = r.data.decode("utf-8", "replace")
+        pages = sorted(set(re.findall(r'href="[^"]*?(src/up\d+\.zip\.html)"', html)))
+        for rel in pages[:limit]:
+            page_url = "https://ps3navi.com/uplo/" + rel
+            pr = self.fetcher.fetch_text(page_url)
+            if not pr.ok:
+                continue
+            ph = pr.data.decode("utf-8", "replace")
+            files = sorted(set(re.findall(r'href="(\.\./count\.cgi\?[^"]+)"', ph))) or \
+                sorted(set(re.findall(r'href="([^"]+\.zip)"', ph)))
+            for f in files[:3]:
+                full = urllib.parse.urljoin(page_url, f)
+                if "count.cgi" in full:
+                    full = page_url.rsplit("/", 1)[0] + "/" + f.replace("../", "")
+                title = re.search(r"<title>([^<]+)</title>", ph)
+                out.append(_record(self.name, page_url, full, title.group(1).strip() if title else rel))
+        return out
+
+    def fetch(self, record):
+        return self.fetcher.fetch(record["file_url"])
+
+
 def default_adapters(fetcher: PoliteFetcher):
-    return [ApolloSavesAdapter(fetcher), ArchiveOrgAdapter(fetcher), GitHubAdapter(fetcher), RedditAdapter(fetcher),
+    # Brewology is Cloudflare-walled today (robots fetch gets a challenge):
+    # its class stays for when it clears, but it is not in the default crawl.
+    return [ApolloSavesAdapter(fetcher), ArchiveOrgAdapter(fetcher), GitHubAdapter(fetcher),
+            Ps3NaviAdapter(fetcher), RedditAdapter(fetcher),
             GameFaQSSaveAdapter(fetcher), SearchLongTailAdapter(fetcher)]
