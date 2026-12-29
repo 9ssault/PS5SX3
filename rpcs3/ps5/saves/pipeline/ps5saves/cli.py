@@ -98,6 +98,25 @@ def cmd_seed_demo(args):
     return 0
 
 
+GAMES_CONF_URL = "https://raw.githubusercontent.com/bucanero/apollo-patches/main/PS3/games.conf"
+
+
+def load_games_conf_text(root: Path, source: str = ""):
+    """games.conf from a local path, a URL, or the cached default URL."""
+    from .fetcher import PoliteFetcher
+    if source and Path(source).exists():
+        return Path(source).read_text(errors="replace")
+    cache = Path(root) / "games.conf"
+    if not source and cache.exists():
+        return cache.read_text(errors="replace")
+    r = PoliteFetcher(min_interval=0.5).fetch_text(source or GAMES_CONF_URL)
+    if not r.ok:
+        raise SystemExit(f"games.conf fetch failed: {r.error} (HTTP {r.status})")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(r.data)
+    return r.data.decode("latin-1")
+
+
 def cmd_ingest(args):
     lay = Layout(Path(args.root))
     prov = {"author": args.author, "region": args.region, "disc_serial": args.disc_serial,
@@ -107,6 +126,9 @@ def cmd_ingest(args):
             "source_url": args.source_url, "adapter": "local-import",
             "title_id": args.title_id, "redistributable": not args.link_only,
             "link_only": args.link_only}
+    if args.apollo_decrypt:
+        prov["apollo_decrypt"] = True
+        prov["apollo_games_conf"] = load_games_conf_text(lay.root, args.games_conf)
     try:
         m = ingest_path(Path(args.path), prov, lay.db, lay.cold, lay.blobs, lay.publish)
     except Exception as e:
@@ -280,6 +302,86 @@ def cmd_verify_catalog(args):
     return 0 if report["installable_count"] == report["total"] or args.allow_noninstallable else 2
 
 
+def cmd_fetch_ingest(args):
+    from .adapters import default_adapters
+    from .fetcher import PoliteFetcher
+    from .ingest import ingest_bytes_multi
+    lay = Layout(Path(args.root))
+    fetcher = PoliteFetcher(min_interval=args.interval)
+    adapters = {a.name: a for a in default_adapters(fetcher)}
+    if args.adapter not in adapters:
+        print(f"unknown adapter {args.adapter}; choose from {sorted(adapters)}", file=sys.stderr)
+        return 2
+    adapter = adapters[args.adapter]
+    records = adapter.discover([args.title_id])
+    records = [r for r in records if not r.get("title_id") or r["title_id"].upper() == args.title_id.upper()]
+    if args.index >= len(records):
+        print(f"no record #{args.index} for {args.title_id} from {args.adapter} (found {len(records)})", file=sys.stderr)
+        return 2
+    rec = records[args.index]
+    fetched = adapter.fetch(rec)
+    if not fetched.ok:
+        print(f"fetch failed: {fetched.error} (HTTP {fetched.status})", file=sys.stderr)
+        return 2
+    prov = {"author": rec.get("author", ""), "description": rec.get("description", ""),
+            "source_url": rec.get("source_url", ""), "adapter": rec["source"],
+            "adapter_version": rec.get("adapter_version", "1.0"),
+            "link_only": bool(rec.get("link_only", False)),
+            "redistributable": not rec.get("link_only", False),
+            "title_id": args.title_id, "title": rec.get("title_hint", "")}
+    if args.apollo_decrypt:
+        prov["apollo_decrypt"] = True
+        prov["apollo_games_conf"] = load_games_conf_text(lay.root, args.games_conf)
+    manifests = ingest_bytes_multi(fetched.data, Path(rec["file_url"]).name, prov,
+                                   lay.db, lay.cold, lay.blobs, lay.publish)
+    for m in manifests:
+        print(json.dumps({"id": m["id"], "title_id": m["title_id"], "folder": m.get("folder_name", ""),
+                          "state": m["decrypt"]["state"], "installable": m.get("installable", False)}, indent=2))
+    return 0
+
+
+def cmd_decrypt_apollo(args):
+    from . import pfd as pfd_mod
+    from .ingest import detect_and_load, find_save_root
+    src = Path(args.path)
+    if src.is_dir():
+        files = {f.relative_to(src).as_posix(): f.read_bytes() for f in sorted(src.rglob("*")) if f.is_file()}
+        folder = src.name
+    else:
+        cand = detect_and_load(src.read_bytes(), src.name)
+        folder, _p, files = find_save_root(cand)
+    conf_text = load_games_conf_text(Path(args.out).parent, args.games_conf)
+    sections = pfd_mod.parse_games_conf(conf_text)
+    files, report = pfd_mod.decrypt_save_files(files, lambda fn: pfd_mod.sfid_candidates(sections, folder, fn))
+    files.pop("PARAM.PFD", None)
+    if "PARAM.SFO" in files:
+        files["PARAM.SFO"] = pfd_mod.unsigned_account(files["PARAM.SFO"])
+    dest = Path(args.out) / folder
+    for rel, data in sorted(files.items()):
+        out = dest / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(data)
+    print(json.dumps({"folder": folder, "decrypted": report["decrypted"], "out": str(dest)}, indent=2))
+    return 0
+
+
+def cmd_webui(args):
+    from .webui import generate
+    print(json.dumps(generate(Path(args.catalog), Path(args.out)), indent=2))
+    return 0
+
+
+def cmd_linkcheck(args):
+    from .linkcheck import check_catalog_sources
+    report = check_catalog_sources(Path(args.catalog))
+    if args.out:
+        Path(args.out).write_text(json.dumps(report, indent=2))
+    for r in report["rows"]:
+        print(f"{r['link']['result']:12} installable={r['installable']} {r['title_id']} {r['link']['url'][:90]}")
+    print(f"{report['ok_count']}/{report['total']} ok, {report['dead_installable']} dead installable link(s)")
+    return 2 if report["dead_installable"] else 0
+
+
 def cmd_titles_seed(args):
     from .fetcher import PoliteFetcher
     from .titles import fetch_gamedb_titles, write_titles_csv
@@ -316,6 +418,8 @@ def main(argv=None):
     i.add_argument("--source-url", default=""); i.add_argument("--title-id", default="")
     i.add_argument("--decrypt-state", choices=["ready", "needs_decrypt", "protected", "unknown"], default="")
     i.add_argument("--link-only", action="store_true"); i.set_defaults(fn=cmd_ingest)
+    i.add_argument("--apollo-decrypt", action="store_true", help="run the Apollo PFD decrypt layer (needs games.conf)")
+    i.add_argument("--games-conf", default="", help="local path or URL for apollo-patches PS3/games.conf")
 
     b = sub.add_parser("build-catalog"); b.add_argument("--root", required=True); b.add_argument("--out", required=True)
     b.add_argument("--titles"); b.add_argument("--sign-key"); b.add_argument("--blocklist")
@@ -355,6 +459,25 @@ def main(argv=None):
     ts = sub.add_parser("titles-seed", help="fetch the canonical PS3 title list (GameDB) as CSV")
     ts.add_argument("--out", required=True); ts.add_argument("--interval", type=float, default=0.5)
     ts.set_defaults(fn=cmd_titles_seed)
+
+    fi = sub.add_parser("fetch-ingest", help="adapter -> download -> ingest (optionally Apollo-decrypt)")
+    fi.add_argument("--root", required=True); fi.add_argument("--adapter", default="apollo-saves")
+    fi.add_argument("--title-id", required=True); fi.add_argument("--index", type=int, default=0)
+    fi.add_argument("--interval", type=float, default=1.0)
+    fi.add_argument("--apollo-decrypt", action="store_true"); fi.add_argument("--games-conf", default="")
+    fi.set_defaults(fn=cmd_fetch_ingest)
+
+    da = sub.add_parser("decrypt-apollo", help="decrypt a PFD-protected save folder/zip to a plain folder")
+    da.add_argument("path"); da.add_argument("--out", required=True); da.add_argument("--games-conf", default="")
+    da.set_defaults(fn=cmd_decrypt_apollo)
+
+    wu = sub.add_parser("webui", help="generate the PS3-theme catalog browser page")
+    wu.add_argument("--catalog", required=True); wu.add_argument("--out", required=True)
+    wu.set_defaults(fn=cmd_webui)
+
+    lc = sub.add_parser("linkcheck", help="audit catalog source links for dead/captcha walls")
+    lc.add_argument("--catalog", required=True); lc.add_argument("--out")
+    lc.set_defaults(fn=cmd_linkcheck)
 
     vs = sub.add_parser("verify-save", help="deep-verify one save folder/zip (RPCS3 listing simulation)")
     vs.add_argument("path"); vs.set_defaults(fn=cmd_verify_save)

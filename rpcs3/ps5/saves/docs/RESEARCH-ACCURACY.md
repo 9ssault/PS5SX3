@@ -120,6 +120,60 @@ step: full `rpcs3_ps5` title build via upstream
 `tools/ps5/build-ps5.sh` (needs their toolchain download) — the
 shelf sources are in its `_ps5_launcher` list on the fork branch.
 
+## Apollo PFD layer — implemented and proven on real saves (rev 5)
+
+Format traced through apollo-patcher `core/ps3/pfd_savedata.c` and
+apollo-ps3 `pfd_util.c`, then ported to `pipeline/ps5saves/pfd.py`:
+PFD v3/v4 header, AES-CBC signature block under the syscon-manager
+key, hash table + 272-byte entries, real_hash_key (v3 raw / v4
+HMAC-SHA1 of keygen), per-file entry key unwrap (CBC, IV =
+hash_key[:16]), the BE-counter file cipher, HMAC-SHA1 file hashes,
+bucket-chain entry signatures, and the resign routine.
+
+Live corpus proof (real Apollo saves downloaded 2026-12-28):
+- `BCES00006/00000005.zip` (MotorStorm): PFD lists **only**
+  PARAM.SFO -> payload is plaintext -> ingest `ready` (no false
+  "needs decrypt"). Signatures re-derive byte-identical.
+- `BLES01287/00000001.zip` (DiRT 3, two folders PROFILE+GHOST):
+  decrypts all 6 protected payloads to structured low-entropy
+  plaintext, every file hash[0] matches, roundtrip byte-identical,
+  PFD re-sign is byte-identical to the original. Multi-folder pack
+  ingests as two saves (largest payload = main root).
+- Key lookup follows Apollo's rules (`games.conf` longest id prefix
+  wins; first matching pattern in file order; `UNPROTECTED` match-all
+  key). Real quirk found: `SECUINFO.BIN` answers to the title
+  section while the `.DAT` files answer to the PROFILE section, so
+  the resolver returns candidates in score order and accepts a key
+  only when hash[0] + roundtrip both verify.
+- CLI: `fetch-ingest --apollo-decrypt` (live: DiRT 3 -> ready x2),
+  `decrypt-apollo path --out dir`. `ingest` refuses to hand back
+  unverified plaintext: hash or roundtrip failure raises.
+
+## Source probe (live, 2026-12-28, `tools/probe_sources.py`)
+
+| adapter | result | notes |
+|---|---|---|
+| apollo-saves | ok, 2/3 fixed probe titles | real saves, decrypt proven |
+| archive.org | ok, 23 records | bounded sweep |
+| github | ok, 83 -> release-assets only now | repo source zips are code, not saves: adapter tightened |
+| reddit | 403 / error | blocked today; parser kept, inactive |
+| gamefaqs | 403 | blocked today; parser kept, inactive |
+
+Dead-link/captcha auditing for catalog rows ships as `linkcheck`
+(local HTTP tests cover ok/dead/captcha_wall; a 200 HTML page is
+sniffed for captcha walls before it counts as ok). Only verified,
+installable rows ever get a download button on the catalog page.
+
+## Writeups: PS3-theme catalog face (rev 5)
+
+`pipeline/ps5saves/webui.py` generates a static `index.html` in the
+PS3 XMB look (deep-water blues, drifting wave strip, cyan selection
+accent, card grid, search + scope filter). Colours mirror the C++
+theme tokens in `shelf/shelf_saves_theme.h` so the in-app pages (once
+wired) and the browser page match. Badges: Verified / Community
+verified / Static checked / Unverified / Needs Apollo decrypt /
+Not installable; only installable rows carry a Download button.
+
 ## What is still honestly missing
 
 - Full PFD decrypt/resign in the pipeline (Apollo layer): the

@@ -29,13 +29,30 @@ make test        # python pipeline tests + C++ shelf tests (incl. catalog instal
 make demo        # same, after seeding the demo catalog
 ```
 
-Expected: 30 python tests green, C++ self-test prints `ALL PASS`.
+Expected: 35 python tests green, C++ self-test prints `ALL PASS`.
 
 SDK confirmation (Prospero payload SDK, the toolchain PS5SX3 uses):
 
 ```bash
 tools/sdk-check.sh --compile-only   # all shelf sources -> PS5 objects
 tools/sdk-check.sh                  # + payload ELF; run via elfldr, fetch /data/ps5sx3-saves-sdk-test.txt
+```
+
+Apollo PFD layer (real-save proven):
+
+```bash
+cd pipeline
+python3 -m ps5saves.cli fetch-ingest --root work/ --adapter apollo-saves \
+    --title-id BLES01287 --apollo-decrypt   # downloads, decrypts, catalog-ready
+python3 -m ps5saves.cli decrypt-apollo save.zip --out plain/
+```
+
+Catalog face + link audit:
+
+```bash
+python3 -m ps5saves.cli webui --catalog work/catalog --out work/catalog/index.html
+python3 -m ps5saves.cli linkcheck --catalog work/catalog
+python3 tools/probe_sources.py --out probe.json      # live adapter probe
 ```
 
 Save verification gate:

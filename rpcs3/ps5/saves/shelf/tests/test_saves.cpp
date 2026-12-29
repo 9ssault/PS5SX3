@@ -6,6 +6,7 @@
 #include "../shelf_save_index.h"
 #include "../shelf_save_editor.h"
 #include "../shelf_save_scanner.h"
+#include "../shelf_saves_theme.h"
 
 #include <cassert>
 #include <cstring>
@@ -261,6 +262,60 @@ int main(int argc, char** argv)
 			  "install refuses missing CATEGORY");
 		check(!install_save_folder(stage("stage-nopayload", "SD", false).string(), "TEST00008", "", dirs, installed_bad, err),
 			  "install refuses payload-free folder");
+	}
+
+	// PARAM.PFD scan labelling: SFO-only PFD = plain; payload entries = needs_decrypt.
+	{
+		auto put64be = [](std::vector<uint8_t>& b, size_t off, uint64_t v) {
+			for (int i = 0; i < 8; i++) b[off + i] = static_cast<uint8_t>(v >> (56 - i * 8));
+		};
+		auto make_pfd = [&](bool with_payload) {
+			std::vector<uint8_t> pfd(4096, 0);
+			pfd[0] = 'P'; pfd[1] = 'F'; pfd[2] = 'D'; pfd[3] = 'B';
+			put64be(pfd, 8, 3);                       // version
+			put64be(pfd, 96, 1);                      // capacity
+			put64be(pfd, 104, 2);                     // reserved
+			put64be(pfd, 112, with_payload ? 2 : 1);  // used
+			const size_t et = 96 + 24 + 8;
+			const char* n0 = "PARAM.SFO";
+			for (size_t i = 0; n0[i]; i++) pfd[et + 8 + i] = static_cast<uint8_t>(n0[i]);
+			if (with_payload)
+			{
+				const char* n1 = "SAVE.DAT";
+				for (size_t i = 0; n1[i]; i++) pfd[et + 272 + 8 + i] = static_cast<uint8_t>(n1[i]);
+			}
+			return pfd;
+		};
+		auto stage_pfd_save = [&](const std::string& leaf, bool with_payload) {
+			sfo_registry r;
+			sfo_set_string(r, "TITLE_ID", "TEST00007");
+			sfo_set_string(r, "TITLE", "PFD Test");
+			sfo_set_string(r, "CATEGORY", "SD");
+			sfo_set_string(r, "SAVEDATA_DIRECTORY", leaf);
+			const fs::path dir = fs::path(dirs.savedata) / leaf;
+			fs::create_directories(dir);
+			write_bytes(dir / "PARAM.SFO", build_sfo(r));
+			write_bytes(dir / "SAVE.DAT", {1, 2, 3});
+			write_bytes(dir / "PARAM.PFD", make_pfd(with_payload));
+		};
+		stage_pfd_save("TEST00007-PLAIN", false);
+		stage_pfd_save("TEST00007-PROT", true);
+		const auto s2 = scan_saves(dirs.savedata);
+		decrypt_state plain_state = decrypt_state::unknown, prot_state = decrypt_state::unknown;
+		for (const auto& e : s2.entries)
+		{
+			if (e.folder_name == "TEST00007-PLAIN") plain_state = e.decrypt;
+			if (e.folder_name == "TEST00007-PROT") prot_state = e.decrypt;
+		}
+		check(plain_state == decrypt_state::ready, "SFO-only PFD scans as ready (plaintext payloads)");
+		check(prot_state == decrypt_state::needs_decrypt, "PFD payload entries scan as needs_decrypt");
+	}
+
+	// Theme tokens compile and match the XMB palette contract.
+	{
+		constexpr auto accent = saves_theme::kAccent;
+		check(accent.r == 0x57 && accent.g == 0xC7 && saves_theme::tier_colour(0).g == 0xE8, "saves_theme tokens");
+		check(saves_theme::kRowHeight > saves_theme::kIconSize, "saves_theme layout sanity");
 	}
 
 	// Catalog: load the pipeline's index.txt and install a real blob.

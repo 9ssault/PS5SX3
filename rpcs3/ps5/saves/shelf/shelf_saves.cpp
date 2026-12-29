@@ -288,6 +288,42 @@ namespace shelf
 			row.game_version = sfo_string(reg, "APP_VERSION", sfo_string(reg, "VERSION"));
 			if (row.title_id.empty() && is_standard_title_id(row.folder_name.substr(0, 9)))
 				row.title_id = row.folder_name.substr(0, 9);
+			// PARAM.PFD entry table is authoritative for what is encrypted
+			// (Apollo/pfdtool): payload entries beyond PARAM.SFO mean the
+			// payloads are console-AES-wrapped and need the Apollo layer.
+			{
+				const std::string pfd_path = (dir / "PARAM.PFD").string();
+				std::vector<uint8_t> pfd;
+				std::string perr;
+				if (read_file_bytes(pfd_path, pfd, perr) && pfd.size() >= 120)
+				{
+					auto be64 = [&](size_t o) {
+						uint64_t v = 0;
+						for (int i = 0; i < 8; i++) v = (v << 8) | pfd[o + i];
+						return v;
+					};
+					if (pfd[0] == 'P' && pfd[1] == 'F' && pfd[2] == 'D' && pfd[3] == 'B')
+					{
+						const uint64_t cap = be64(96), res = be64(104), used = be64(112);
+						const size_t et = 96 + 24 + static_cast<size_t>(cap) * 8;
+						if (cap <= 4096 && res <= 8192 && used <= res && et + static_cast<size_t>(used) * 272 <= pfd.size())
+						{
+							for (uint64_t i = 0; i < used; i++)
+							{
+								const size_t e = et + static_cast<size_t>(i) * 272 + 8;
+								std::string name(reinterpret_cast<const char*>(&pfd[e]), 65);
+								name.resize(name.find('\0'));
+								if (name != "PARAM.SFO")
+								{
+									row.decrypt = decrypt_state::needs_decrypt;
+									row.error = "PARAM.PFD-protected payloads: needs Apollo decrypt";
+									break;
+								}
+							}
+						}
+					}
+				}
+			}
 			row.id = row.folder_name;
 			scan.entries.push_back(std::move(row));
 		}

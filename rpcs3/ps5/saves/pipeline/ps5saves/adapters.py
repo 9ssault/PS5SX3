@@ -118,12 +118,11 @@ class GitHubAdapter:
                     try:
                         for release in json.loads(rel.data):
                             for a in release.get("assets", []):
+                                # Release assets only: repo source zips are code, not saves.
                                 if SAVE_FILE_RE.search(a.get("name", "")):
                                     assets.append(a.get("browser_download_url", ""))
                     except Exception:
                         pass
-                if not assets:
-                    assets = [f"https://github.com/{full}/archive/refs/heads/main.zip"]
                 for a in assets:
                     if a:
                         out.append(_record(self.name, f"https://github.com/{full}", a,

@@ -408,5 +408,175 @@ class VerifyTest(unittest.TestCase):
             self.assertEqual(len((out2 / "index.txt").read_text().splitlines()), 1)
 
 
+class PfdTest(unittest.TestCase):
+    """Synthetic PFD roundtrip: build a valid PFD with the module's own
+    primitives (format per apollo-patcher pfd_savedata.c), then prove
+    parse/decrypt/resign/tamper-detection. Live-corpus proof against
+    real Apollo saves (BCES00006 SFO-only, BLES01287 DiRT 3 payloads)
+    is in docs/RESEARCH-ACCURACY.md."""
+    SFID = bytes(range(16))
+
+    def _craft(self):
+        import struct as _st
+        from ps5saves import pfd as pm
+        sfo = demo_sfo_bytes()
+        plain = b"PAYLOAD-DATA-" + bytes(range(200))
+        cap, reserved, used = 4, 2, 2
+        total = 96 + 24 + cap * 8 + reserved * 272 + cap * 20
+        raw = bytearray(total)
+        _st.pack_into(">QQ", raw, 0, pm.MAGIC, 3)
+        header_key = bytes(range(0xA0, 0xB0))
+        raw[16:32] = header_key
+        _st.pack_into(">QQQ", raw, 96, cap, reserved, used)
+        et = 96 + 24 + cap * 8
+
+        def bucket(name):
+            h = 0
+            for ch in name.encode():
+                h = (h * 31 + ch) & 0xFFFFFFFFFFFFFFFF
+            return h % cap
+
+        def put_entry(idx, name, key_enc, size):
+            base = et + idx * 272
+            _st.pack_into(">Q", raw, base, reserved)       # additional = terminator
+            raw[base + 8:base + 8 + len(name)] = name.encode()
+            raw[base + 80:base + 80 + 64] = key_enc
+            _st.pack_into(">Q", raw, base + 264, size)
+            _st.pack_into(">Q", raw, 96 + 24 + bucket(name) * 8, idx)
+
+        skeleton = pm.PfdFile(bytes(raw)) if False else None
+        # hash keys via a throwaway view over the skeleton buffer
+        raw[32:96] = pm._aes_cbc(pm.SYSCON_MANAGER_KEY, header_key, bytes(64), True)
+        view = pm.PfdFile(bytes(raw))
+        hk_data = view.entry_hash_key("DATA.BIN", self.SFID)
+        plain_key = bytes(range(16)) + bytes(48)
+        data_key_enc = pm._aes_cbc(pm.SYSCON_MANAGER_KEY, hk_data[:16], plain_key, True)
+        put_entry(0, "PARAM.SFO", bytes(64), len(sfo))
+        put_entry(1, "DATA.BIN", data_key_enc, len(plain))
+        raw[32:96] = pm._aes_cbc(pm.SYSCON_MANAGER_KEY, header_key, bytes(64), True)
+        pf = pm.PfdFile(bytes(raw))
+        ct = pf.encrypt_entry(pf.entry("DATA.BIN"), plain, self.SFID)
+        # entry hash0 over aligned ciphertext (apfd_encrypt semantics)
+        import hashlib as _hl, hmac as _hm
+        base = et + 272
+        raw[base + 144:base + 164] = _hm.new(hk_data, ct, _hl.sha1).digest()
+        hk_sfo = pf.entry_hash_key("PARAM.SFO", None)
+        raw[et + 144:et + 164] = _hm.new(hk_sfo, sfo, _hl.sha1).digest()
+        final = pm.PfdFile(bytes(raw)).resign()
+        return final, sfo, ct, plain
+
+    def test_pfd_roundtrip_and_tamper(self):
+        from ps5saves import pfd as pm
+        blob, sfo, ct, plain = self._craft()
+        pf = pm.PfdFile(blob)
+        self.assertTrue(pf.verify_signatures())
+        self.assertEqual(pf.protected_names(), ["DATA.BIN"])
+        out, rep = pm.decrypt_save_files({"PARAM.SFO": sfo, "PARAM.PFD": blob, "DATA.BIN": ct}, lambda fn: [self.SFID])
+        self.assertEqual(out["DATA.BIN"], plain)
+        # Tampered ciphertext: hash0 must refuse.
+        bad = bytearray(ct); bad[0] ^= 0xFF
+        with self.assertRaises(pm.PfdError):
+            pm.decrypt_save_files({"PARAM.SFO": sfo, "PARAM.PFD": blob, "DATA.BIN": bytes(bad)}, lambda fn: [self.SFID])
+        # Tampered signature table: verification must notice.
+        tam = bytearray(blob); tam[pf.est_off] ^= 0xFF
+        self.assertFalse(pm.PfdFile(bytes(tam)).verify_signatures())
+
+    def test_games_conf_lookup_rules(self):
+        from ps5saves.pfd import parse_games_conf, sfid_candidates, sfid_for_file
+        text = (
+            "[BLUS30724/BLES01287]\nsecure_file_id:*=355398823C9C6A2F06FB946D89747571\n\n"
+            "[BLUS30724PROFILE/BLES01287PROFILE]\nsecure_file_id:*=166A717AAF32DFF265F28EE3F3491A52\n\n"
+            "[TEST00001]\nsecure_file_id:UNPROTECTED=554E50524F54454354454447414D4500\n"
+        )
+        sections = parse_games_conf(text)
+        primary = sfid_for_file(sections, "BLES01287PROFILE", "5BC50A32.DAT")
+        self.assertEqual(primary.hex().upper(), "166A717AAF32DFF265F28EE3F3491A52")
+        cands = sfid_candidates(sections, "BLES01287PROFILE", "SECUINFO.BIN")
+        self.assertEqual([c.hex().upper() for c in cands],
+                         ["166A717AAF32DFF265F28EE3F3491A52", "355398823C9C6A2F06FB946D89747571"])
+        self.assertEqual(sfid_for_file(sections, "TEST00001", "ANY.BIN").hex().upper(),
+                         "554E50524F54454354454447414D4500")
+        self.assertIsNone(sfid_for_file(sections, "ZZZZ99999", "X.BIN"))
+
+    def test_sfo_only_pfd_is_ready(self):
+        # A PFD listing only PARAM.SFO (crafted above without the DATA
+        # entry by reusing the builder then trimming used=1) -> ready.
+        from ps5saves import pfd as pm
+        blob, sfo, _ct, _plain = self._craft()
+        pf = pm.PfdFile(blob)
+        raw = bytearray(blob)
+        import struct as _st
+        _st.pack_into(">Q", raw, 96 + 16, 1)   # used = 1 (PARAM.SFO only)
+        pf1 = pm.PfdFile(bytes(raw))
+        self.assertEqual(pf1.protected_names(), [])
+        names, ok = pm.parse_entry_names(bytes(raw))
+        self.assertTrue(ok)
+        self.assertEqual(names, [])
+
+
+class WebUiAndLinkTest(unittest.TestCase):
+    def test_webui_only_installable_get_downloads_and_escapes(self):
+        from ps5saves.webui import generate
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lay = Layout(root / "work")
+            folder = root / "TEST00001-DEMO01"
+            make_demo_save(folder, "TEST00001", "TEST00001-DEMO01", "Evil <script>alert(1)</script>", 5, 1)
+            ingest_path(folder, {}, lay.db, lay.cold, lay.blobs, lay.publish)
+            # a needs_decrypt psu row alongside
+            ingest_bytes(b"PSU\x00" + b"\x00" * 64, "x.psu", {"title_id": "TEST00009"},
+                         lay.db, lay.cold, lay.blobs, lay.publish)
+            out = root / "cat"
+            build_catalog(lay.publish, lay.blobs, out, titles=["TEST00001", "TEST00009"])
+            page = out / "index.html"
+            info = generate(out, page)
+            html = page.read_text()
+            self.assertEqual(info["installable"], 1)
+            self.assertEqual(html.count("Download save"), 1)
+            self.assertIn("&lt;script&gt;", html)
+            self.assertNotIn("<script>alert(1)</script>", html)
+            self.assertIn("Needs Apollo decrypt", html)
+            self.assertIn("wave", html)          # PS3 wave strip present
+
+    def test_linkcheck_classifies_local_responses(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from ps5saves.linkcheck import check_url
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, code, body=b"", ctype="text/plain"):
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def do_HEAD(self):
+                self._send(200 if self.path != "/dead" else 404,
+                           b"<html>verify you are human captcha</html>", "text/html")
+
+            def do_GET(self):
+                if self.path == "/dead":
+                    self._send(404)
+                elif self.path == "/wall":
+                    self._send(200, b"<html>Please verify you are human. CAPTCHA required.</html>", "text/html")
+                else:
+                    self._send(200, b"hello")
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            self.assertEqual(check_url(base + "/ok")["result"], "ok")
+            self.assertEqual(check_url(base + "/dead")["result"], "dead")
+            self.assertEqual(check_url(base + "/wall")["result"], "captcha_wall")
+        finally:
+            srv.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()

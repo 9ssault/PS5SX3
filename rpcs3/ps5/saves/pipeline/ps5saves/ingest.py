@@ -145,15 +145,25 @@ def find_save_root(cand: Candidate):
     hits = [p for p in cand.files if Path(p).name == "PARAM.SFO"]
     if not hits:
         raise IngestError("no PARAM.SFO in container")
-    hits.sort(key=lambda p: (p.count("/"), p))
+    # Multi-folder packs exist (Apollo DiRT 3 ships PROFILE + GHOST):
+    # the main save is the root with the largest payload, not the
+    # alphabetically first.
+    def _root_size(sfo_p):
+        root = sfo_p.rsplit("/", 1)[0] + "/" if "/" in sfo_p else ""
+        return sum(len(d) for p, d in cand.files.items() if p.startswith(root))
+    hits.sort(key=lambda p: (-_root_size(p), p.count("/"), p))
     sfo_path = hits[0]
     root = sfo_path.rsplit("/", 1)[0] + "/" if "/" in sfo_path else ""
     parsed = sfo_mod.parse(cand.files[sfo_path])      # raises SfoError -> caller quarantines
     files = {p[len(root):]: data for p, data in sorted(cand.files.items()) if p.startswith(root)}
     if root and root.count("/") == 1:
-        for p, data in cand.files.items():            # stray files beside the save folder: refuse clutter
-            if not p.startswith(root) and not p.endswith("/"):
-                raise IngestError(f"file outside save folder: {p}")
+        sibling_roots = {h.rsplit("/", 1)[0] + "/" for h in hits if "/" in h}
+        for p, data in cand.files.items():            # stray files beside the save folder: refuse clutter,
+            if p.startswith(root) or p.endswith("/"):  # sibling save folders (Apollo PROFILE+GHOST packs) are tolerated
+                continue
+            if any(p.startswith(r) for r in sibling_roots):
+                continue
+            raise IngestError(f"file outside save folder: {p}")
     return root.rstrip("/"), parsed, files
 
 
@@ -220,13 +230,18 @@ def build_manifest(cand: Candidate, files: dict, parsed, provenance: dict, root_
                    or _safe_folder_name(root_name)
                    or (f"{title_id}-{parsed.savedata_id}" if parsed.savedata_id else title_id))
     pfd_present = "PARAM.PFD" in files
-    # RPCS3 writes no PARAM.PFD and stores secure files plain, so a plain
-    # folder with no PFD is RPCS3-loadable as-is. A real-PS3 export carries
-    # a PFD whose protected entries are AES-wrapped per file (Apollo/BSD
-    # territory): without decrypt provenance those bytes are NOT ready.
+    # The PFD entry table is authoritative for what is encrypted
+    # (apollo-patcher): a PFD listing only PARAM.SFO means payloads are
+    # already plaintext; protected payload entries mean AES-wrapped
+    # per file until an Apollo/BSD decrypt step promotes them.
+    pfd_protected = []
+    pfd_parsed = False
+    if pfd_present:
+        from .pfd import parse_entry_names
+        pfd_protected, pfd_parsed = parse_entry_names(files["PARAM.PFD"])
     if provenance.get("decrypt_state"):
         decrypt_state = provenance["decrypt_state"]
-    elif pfd_present:
+    elif pfd_present and (not pfd_parsed or pfd_protected):
         decrypt_state = "needs_decrypt"
     else:
         decrypt_state = "ready"
@@ -240,6 +255,7 @@ def build_manifest(cand: Candidate, files: dict, parsed, provenance: dict, root_
         "savedata_id": parsed.savedata_id,
         "folder_name": folder_name,
         "pfd_present": pfd_present,
+        "pfd_protected": pfd_protected,
         "protected_files_marked": protected_markers,
         "region": provenance.get("region", "") or region_from_title_id(title_id),
         "disc_serial": provenance.get("disc_serial", "") or title_id,
@@ -264,9 +280,10 @@ def build_manifest(cand: Candidate, files: dict, parsed, provenance: dict, root_
             "tool_version": provenance.get("tool_version", ""),
             "profile": provenance.get("profile", ""),
             "container": cand.container,
-            "note": ("PARAM.PFD present: protected entries are per-file AES on real PS3 "
-                     "exports; publish as ready only with Apollo/BSD decrypt provenance"
-                     if pfd_present and decrypt_state == "needs_decrypt" else ""),
+            "note": ("PARAM.PFD protects: " + ", ".join(pfd_protected) + " (needs Apollo/BSD decrypt)"
+                     if decrypt_state == "needs_decrypt" and pfd_protected else
+                     "PARAM.PFD present but lists no payload entries: payloads are plaintext"
+                     if pfd_present and decrypt_state == "ready" else ""),
         },
         "quality": quality_of(verified_on),
         "subtitle": parsed.get_string("SUB_TITLE") or parsed.get_string("SUBTITLE"),
@@ -403,6 +420,26 @@ def ingest_bytes(data: bytes, name_hint: str, provenance: dict, db: PipelineDB,
         db.save_manifest(manifest, raw_sha)
         return manifest
     root_name, parsed, files = find_save_root(cand)
+    if provenance.get("apollo_decrypt") and "PARAM.PFD" in files:
+        # Apollo layer (ps5saves/pfd.py): decrypt PFD-protected payloads
+        # (hash[0] + roundtrip verified per file), drop the PFD and
+        # unsigned the account bindings - the RPCS3-ready form Apollo
+        # itself produces in dev_hdd0/tmp/apollo.
+        from . import pfd as pfd_mod
+        protected, parsed_ok = pfd_mod.parse_entry_names(files["PARAM.PFD"])
+        if parsed_ok and protected:
+            conf = provenance.get("apollo_games_conf")
+            sections = pfd_mod.parse_games_conf(conf) if conf else []
+            directory = root_name or parsed.get_string("SAVEDATA_DIRECTORY")
+            files, dreport = pfd_mod.decrypt_save_files(
+                files, lambda fn: pfd_mod.sfid_candidates(sections, directory, fn))
+            files.pop("PARAM.PFD", None)
+            if "PARAM.SFO" in files:
+                files["PARAM.SFO"] = pfd_mod.unsigned_account(files["PARAM.SFO"])
+            parsed = sfo_mod.parse(files["PARAM.SFO"])
+            provenance = dict(provenance, decrypt_state="ready",
+                              decrypt_tool="apollo-pfd (python port of apollo-patcher pfd_savedata)",
+                              profile=f"decrypted {len(dreport['decrypted'])} PFD-protected file(s)")
     manifest = build_manifest(cand, files, parsed, provenance, root_name=root_name)
     blob = package_blob(files, manifest)
     blob_sha = sha256_bytes(blob)
@@ -418,6 +455,31 @@ def ingest_bytes(data: bytes, name_hint: str, provenance: dict, db: PipelineDB,
     (pub_dir / f"{manifest['id']}.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
     db.save_manifest(manifest, blob_sha)
     return manifest
+
+
+def ingest_bytes_multi(data: bytes, name_hint: str, provenance: dict, db: PipelineDB,
+                       cold: Path, blobs: Path, publish: Path):
+    """Multi-folder packs (Apollo PROFILE+GHOST): ingest each save root
+    as its own manifest, largest payload first."""
+    cand = detect_and_load(data, name_hint)
+    if cand.container != "zip":
+        return [ingest_bytes(data, name_hint, provenance, db, cold, blobs, publish)]
+    roots = {}
+    for rel in cand.files:
+        if Path(rel).name == "PARAM.SFO" and "/" in rel:
+            roots.setdefault(rel.rsplit("/", 1)[0], []).append(rel)
+    if len(roots) <= 1:
+        return [ingest_bytes(data, name_hint, provenance, db, cold, blobs, publish)]
+    out = []
+    ordered = sorted(roots, key=lambda r: -sum(len(d) for p, d in cand.files.items() if p.startswith(r + "/")))
+    for r in ordered:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for rel, b in sorted(cand.files.items()):
+                if rel.startswith(r + "/"):
+                    zf.writestr(rel, b)
+        out.append(ingest_bytes(buf.getvalue(), f"{r}.zip", provenance, db, cold, blobs, publish))
+    return out
 
 
 def ingest_path(path: Path, provenance: dict, db: PipelineDB, cold: Path, blobs: Path, publish: Path) -> dict:
